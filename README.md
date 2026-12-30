@@ -22,7 +22,7 @@ A keyboard without pressure bows with its mod wheel. The FM-1's own keys pluck w
 | SCAN | PATH: straight, return, skip, weave | EDGE: smooth to stairs | SPREAD: stereo | LEVEL |
 | HAND | press > tension | deep > tension | deep > leash | deep > point |
 | TUNE | TRACK | LEASH | RELEASE | FINE: 49 cents either way |
-| SETUP | KEYS VEL: the FM-1's keys | MIDI VEL: the Osmose | COLOUR: six palettes | USB: device or host |
+| SETUP | KEYS VEL: the FM-1's keys | MIDI VEL: the Osmose | PAPER: ink or smoked | USB: device or host |
 
 ## Tuning
 
@@ -41,6 +41,8 @@ The reading speed sets the pitch, in equal temperament at A = 440 Hz. The string
 | GLO | USB port: device or host |
 | PLAY | all notes off |
 | OCT-, OCT+ | the FM-1's own keys |
+
+The screen is a chart recorder. What the string does is drawn in ink; what acts on it or measures it is the red needle. SMOKED is the dark version, after the smoke-blackened paper of early seismographs.
 
 The velocity curves are SOFTER, SOFT, LINEAR, HARD, HARDER, S-CURVE and FIXED (100).
 

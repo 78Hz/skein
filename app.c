@@ -21,7 +21,7 @@ static volatile uint32_t ev_w, ev_r;
 /* ------------------------------------------------------------------------------------------ the store --- */
 #define STORE_V1 0x314B5353u             /* "SSK1": before TRACK, with the reverb */
 #define STORE_MAGIC 0x324B5353u          /* "SSK2" */
-enum { G_KEYS, G_MIDI, G_COLOUR, G_USB, G_N };               /* the settings, the SETUP page's knobs */
+enum { G_KEYS, G_MIDI, G_PAPER, G_USB, G_N };               /* the settings, the SETUP page's knobs */
 static struct { uint32_t magic; uint8_t start, g[G_N], rsv[3]; sk_sound_t u[NUSER]; } st;      /* u[].name[0] 0: empty */
 
 /* ------------------------------------------------------------------------------------- the velocity curves --- */
@@ -171,13 +171,8 @@ void app_say(const char *a, const char *b)
 static const char *const PGN[PG] = {"STRING", "TOUCH", "SCAN", "HAND", "TUNE", "SETUP"};
 static const char *const PN[SK_NP] = {"TENSION", "UNEVEN", "HARDEN", "LOSS", "STRIKE", "BOW", "POINT", "WIDTH", "PATH", "EDGE", "SPREAD", "LEVEL",
     "P>TENS", "D>TENS", "D>LEASH", "D>POINT", "TRACK", "LEASH", "RELEASE", "FINE"};
-static const char *const GN[G_N] = {"KEYS VEL", "MIDI VEL", "COLOUR", "USB"};
-/* the palettes: the sound, the hand */
-#define NCOL 6
-static const struct { char name[8]; uint16_t a, b; } COL[NCOL] = {
-    {"LICHEN", RGB(196, 232, 92), RGB(186, 156, 255)}, {"GLACIER", RGB(120, 214, 255), RGB(255, 150, 190)},
-    {"BRASS", RGB(255, 200, 84), RGB(110, 224, 200)}, {"ORCHID", RGB(240, 130, 255), RGB(140, 235, 170)},
-    {"CHALK", RGB(236, 232, 220), RGB(150, 165, 185)}, {"EMBER", RGB(255, 120, 80), RGB(90, 220, 210)}};
+static const char *const GN[G_N] = {"KEYS VEL", "MIDI VEL", "PAPER", "USB"};
+static const char *const PAPN[2] = {"INK", "SMOKED"};
 static const char *const PATHN[4] = {"STRAIGHT", "RETURN", "SKIP", "WEAVE"};
 static int hand(int p) { return (p >= P_PT && p <= P_DP) || p == P_TUNE; }     /* both ways from 0 */
 static void value(int p, char *t)
@@ -235,7 +230,7 @@ static void save(void)                   /* a user sound over itself; a factory 
 static int st_ok(void)
 {
     int i;
-    if (st.magic != STORE_MAGIC || st.start >= SK_FACTORY + NUSER || st.g[G_KEYS] >= VC_N || st.g[G_MIDI] >= VC_N || st.g[G_COLOUR] >= NCOL || st.g[G_USB] > 1) return 0;
+    if (st.magic != STORE_MAGIC || st.start >= SK_FACTORY + NUSER || st.g[G_KEYS] >= VC_N || st.g[G_MIDI] >= VC_N || st.g[G_USB] > 1) return 0;
     for (i = 0; i < NUSER; i++) if (st.u[i].name[0] && !sound_ok(&st.u[i])) return 0;
     return 1;
 }
@@ -267,6 +262,7 @@ void app_init(void)
         st.g[G_KEYS] = st.g[G_MIDI] = 2;                     /* LINEAR */
         from_v1();
     }
+    if (st.g[G_PAPER] > 1) st.g[G_PAPER] = 0;                /* (the last build's palettes) */
     load_sound(filled(st.start) ? st.start : 0);
     if (st.g[G_USB]) plat_usb_host(1);
 }
@@ -287,12 +283,12 @@ static void knob(int p, int32_t e)
 }
 static void setting(int g, int32_t e)
 {
-    static const uint8_t TOP[G_N] = {VC_N - 1, VC_N - 1, NCOL - 1, 1};
+    static const uint8_t TOP[G_N] = {VC_N - 1, VC_N - 1, 1, 1};
     uint8_t was = st.g[g];
     st.g[g] = (uint8_t)clamp((int32_t)was + e, 0, TOP[g]);
     if (g == G_USB && st.g[g] != was) plat_usb_host(st.g[g]);
     if (st.g[g] != was) ui.unkept = 1;
-    app_say(GN[g], g < G_COLOUR ? VCN[st.g[g]] : g == G_COLOUR ? COL[st.g[g]].name : st.g[g] ? "HOST" : "DEVICE");
+    app_say(GN[g], g < G_PAPER ? VCN[st.g[g]] : g == G_PAPER ? PAPN[st.g[g] & 1] : st.g[g] ? "HOST" : "DEVICE");
 }
 static void input(void)
 {
@@ -329,36 +325,76 @@ static void input(void)
 void app_input_only(void) { input(); }
 
 /* ----------------------------------------------------------------------------------------- the screen --- */
-#define C_A COL[st.g[G_COLOUR]].a
-#define C_B COL[st.g[G_COLOUR]].b
-#define TRAIL 7
+/* A chart recorder. Ink on printed paper: what the string does is drawn in ink, and whatever acts on it, or measures it,
+ * is the red needle. The other paper is smoked, as the first seismographs used: the needle scratches it white. */
+typedef struct { uint16_t paper, grid, panel, ink, soft, red; } paper_t;
+static const paper_t PAPERS[2] = {
+    {RGB(238, 228, 202), RGB(216, 200, 164), RGB(226, 213, 182), RGB(24, 32, 56), RGB(104, 94, 80), RGB(204, 38, 34)},
+    {RGB(20, 18, 17), RGB(50, 45, 41), RGB(33, 29, 27), RGB(244, 238, 224), RGB(172, 162, 148), RGB(255, 92, 66)}};
+#define PP (&PAPERS[st.g[G_PAPER] & 1u])
+#define TRAIL 5
 static float trail[TRAIL][SK_N];
 static float fr[EAR], fi[EAR];
-static void lab(int32_t x, int32_t y, const char *s, uint16_t c) { cv_text(x, y, &FONT_XS, s, c); }
-static uint16_t dim(uint16_t c, int k)   /* k eighths of it */
+static uint16_t mix(uint16_t a, uint16_t b, int k)           /* k eighths of a on b */
 {
-    return RGB((c >> 11 << 3) * k / 8, (c >> 5 & 63) * 4 * k / 8, (c & 31) * 8 * k / 8);
+    int r = ((a >> 11) * k + (b >> 11) * (8 - k)) / 8, g = ((a >> 5 & 63) * k + (b >> 5 & 63) * (8 - k)) / 8, u = ((a & 31) * k + (b & 31) * (8 - k)) / 8;
+    return (uint16_t)(r << 11 | g << 5 | u);
 }
-static void curve(const float *y, uint16_t c)
+static void lab(int32_t x, int32_t y, const char *s, uint16_t c) { cv_text(x, y, &FONT_XS, s, c); }
+static void labr(int32_t x, int32_t y, const char *s, uint16_t c) { cv_text(x - text_w(&FONT_XS, s), y, &FONT_XS, s, c); }
+static void chart(void)                  /* the printed paper */
+{
+    int32_t i;
+    for (i = 10; i < 128; i += 9) cv_rect(0, i, 240, 1, PP->grid);
+    for (i = 6; i < 240; i += 19) cv_rect(i, 0, 1, 128, PP->grid);
+}
+static void inked(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c)        /* a line two dots thick */
+{
+    cv_line(x0, y0, x1, y1, c);
+    cv_line(x0, y0 + 1, x1, y1 + 1, c);
+}
+static void point(int32_t x, int32_t y)  /* the needle's end */
+{
+    cv_rect(x - 2, y - 3, 5, 7, PP->red);
+    cv_rect(x - 3, y - 2, 7, 5, PP->red);
+}
+static int32_t rise(float y) { return 64 - (int32_t)(58.0f * fm_tanhf(y * 1.15f)); }  /* small motion shows, large still fits */
+static void curve(const float *y, uint16_t c, int bold)
 {
     int j;
     int32_t px = 0, py = 0;
     for (j = 0; j < SK_N; j++) {
-        int32_t x = 6 + j * 227 / (SK_N - 1), v = clamp(64 - (int32_t)(y[j] * 34.0f), 1, 126);
-        if (j) cv_line(px, py, x, v, c);
+        int32_t x = 6 + j * 227 / (SK_N - 1), v = rise(y[j]);
+        if (j && bold) inked(px, py, x, v, c);
+        else if (j) cv_line(px, py, x, v, c);
         px = x; py = v;
     }
 }
-static void reach(int32_t y, const char *a, const char *b, int amt, float live, uint16_t c)
+static void ruler(int32_t x, int32_t y, int32_t w, int n)    /* n divisions, the ends and the middle longer */
 {
-    int32_t w = (amt - 50) * 48 / 49, m = 164, d = (int32_t)((float)w * live);
-    lab(6, y, a, C_GRAY); lab(52, y, b, c);
-    cv_rect(m - 48, y + 4, 97, 8, C_LINE);
-    cv_rect(w < 0 ? m + w : m, y + 4, w < 0 ? -w : w, 8, dim(c, 3));
-    cv_rect(d < 0 ? m + d : m, y + 4, d < 0 ? -d : d, 8, c);
-    cv_rect(m, y + 2, 1, 12, C_WHITE);
+    int i;
+    for (i = 0; i <= n; i++) { int32_t h = i == 0 || i == n || 2 * i == n ? 7 : 4; cv_rect(x + i * w / n, y - h, 1, h, PP->soft); }
 }
-static void spectrum(const sk_voice_t *v)                    /* the partials, against the note's own harmonics */
+static void pointer(int32_t x, int32_t y)                    /* a red wedge under a ruler, its tip up at y */
+{
+    int i;
+    for (i = 0; i < 5; i++) cv_rect(x - i, y + i, 2 * i + 1, 1, PP->red);
+}
+static void gauge(int32_t x, const char *name, float v)      /* on the TOUCH page */
+{
+    lab(x, 109, name, PP->soft);
+    ruler(x + 44, 119, 62, 8);
+    pointer(x + 44 + (int32_t)(v * 62.0f), 120);
+}
+static void reach(int32_t y, const char *a, const char *b, int amt, float live)      /* on the HAND page */
+{
+    int32_t w = (amt - 50) * 48 / 49, m = 172, d = (int32_t)((float)w * live);
+    lab(8, y, a, PP->soft); lab(54, y, b, PP->ink);
+    cv_rect(w < 0 ? m + w : m, y + 1, w < 0 ? -w : w, 9, mix(PP->ink, PP->paper, 3));
+    ruler(m - 48, y + 10, 96, 8);
+    pointer(m + d, y + 11);
+}
+static void spectrum(const sk_voice_t *v)                    /* the partials in ink, the note's own harmonics in red */
 {
     float f0 = 440.0f * fm_exp2f((v->semi - 69.0f) * (1.0f / 12.0f)), mx = 1e-9f, bin;
     uint32_t w = ear_w, d = (uint32_t)(44117.6f / (f0 * 20.0f));
@@ -386,19 +422,19 @@ static void spectrum(const sk_voice_t *v)                    /* the partials, ag
         }
     }
     for (i = 1; i < EAR / 2; i++) { fr[i] = fr[i] * fr[i] + fi[i] * fi[i]; mx = fm_maxf(mx, fr[i]); }
-    lab(6, 0, "PARTIALS", C_WHITE); lab(66, 0, "AND THE NOTE'S HARMONICS", C_GRAY);
+    int32_t py = 104;
     for (i = 1; i <= 8; i++) {
         int32_t x = 6 + (int32_t)(((float)i - 0.3f) * (228.0f / 7.9f));
-        cv_rect(x, 18, 1, 96, C_DIM);
-        t[0] = 0; catn(t, i); lab(x - 3, 114, t, C_DIM);
+        cv_rect(x, 3, 1, 104, PP->red);
+        cv_rect(x - 5, 111, 11, 15, PP->paper);
+        t[0] = 0; catn(t, i); lab(x - 3, 111, t, PP->ink);
     }
-    if (mx < 1e-7f) return;
     for (i = 0; i < 228; i++) {
         int k = (int)((0.3f + 7.9f * (float)i / 228.0f) / bin + 0.5f);
-        int32_t h;
-        if (k < 1 || k >= EAR / 2) continue;
-        h = clamp((int32_t)((3.0103f * fm_log2f(fr[k] / mx + 1e-9f) + 45.0f) * 2.1f), 0, 95);
-        cv_rect(6 + i, 113 - h, 1, h, C_A);
+        int32_t h = 0;
+        if (mx >= 1e-7f && k >= 1 && k < EAR / 2) h = clamp((int32_t)((3.0103f * fm_log2f(fr[k] / mx + 1e-9f) + 45.0f) * 2.15f), 0, 97);
+        if (i) inked(5 + i, py, 6 + i, 104 - h, PP->ink);
+        py = 104 - h;
     }
 }
 static int newest(void)
@@ -410,28 +446,36 @@ static int newest(void)
 static void view(const sk_voice_t *v, int live)
 {
     int i, j;
-    cv_begin(240, 128, C_BLACK);
-    if (ui.page == 0) {
-        cv_rect(6, 64, 228, 1, C_LINE);
-        for (i = TRAIL - 1; i >= 0; i--) curve(trail[i], dim(C_A, 6 - i * 5 / 6));
-        for (i = 0; i < SK_V; i++) if (sk_v[i].state && &sk_v[i] != v) curve(sk_v[i].y, C_DIM);
-        curve(v->y, C_WHITE);
-        cv_rect(4, 61, 5, 7, C_GRAY); cv_rect(231, 61, 5, 7, C_GRAY);
-        if (!live) lab(6, 4, "STRIKE, PRESS, PUSH DEEP", C_DIM);
-    } else if (ui.page == 1) {
+    cv_begin(240, 128, PP->paper);
+    if (ui.page != 3) chart();
+    if (ui.page == 0) {                  /* the string in ink, where it was fading behind it, and the needle reading along it */
+        int32_t x, y;
+        float at = (float)(plat_ms() % 2400u) * (1.0f / 2400.0f) * (float)(SK_N - 1);
+        for (i = TRAIL - 1; i >= 0; i--) curve(trail[i], mix(PP->ink, PP->paper, 5 - i), 0);
+        for (i = 0; i < SK_V; i++) if (sk_v[i].state && &sk_v[i] != v) curve(sk_v[i].y, mix(PP->ink, PP->paper, 3), 0);
+        curve(v->y, PP->ink, 1);
+        if (!live) at = (float)(SK_N - 1) * 0.6f;
+        j = (int)at;
+        x = 6 + (int32_t)(at * 227.0f / (float)(SK_N - 1));
+        y = rise(v->y[j] + (v->y[j + 1] - v->y[j]) * (at - (float)j));
+        inked(x, y, x + (120 - x) / 5 + 14, 0, PP->red);
+        point(x, y);
+        if (!live) lab(8, 108, "STRIKE, PRESS, PUSH DEEP", PP->soft);
+    } else if (ui.page == 1) {           /* the bow: a red needle resting on the string, longer as it presses */
         float at = live ? v->at : 2.0f + 59.0f * (float)sk_p[P_POINT] / 99.0f;
-        int32_t x = 6 + (int32_t)(at * 227.0f / 63.0f), w = 7 + sk_p[P_WIDTH] * 29 / 99, a = clamp(x - w, 0, 239), b = clamp(x + w, 1, 240);
-        cv_rect(a, 0, b - a, 110, dim(C_A, 1));
-        cv_rect(6, 64, 228, 1, C_LINE);
-        curve(v->y, C_WHITE);
-        cv_rect(x - 1, 4, 3, 12 + (int32_t)(v->prs * 40.0f), C_A);
-        lab(clamp(x + 6, 6, 190), 2, "BOW", C_A);
-        lab(6, 112, "PRESS", C_GRAY); cv_rect(50, 116, 70, 6, C_LINE); cv_rect(50, 116, (int32_t)(v->prs * 70.0f), 6, C_A);
-        lab(130, 112, "DEEP", C_GRAY); cv_rect(164, 116, 70, 6, C_LINE); cv_rect(164, 116, (int32_t)(v->dp * 70.0f), 6, C_B);
-    } else if (ui.page == 2) {
+        int32_t x = 6 + (int32_t)(at * 227.0f / 63.0f), w = 7 + sk_p[P_WIDTH] * 29 / 99, a = clamp(x - w, 0, 239), b = clamp(x + w, 1, 240), y;
+        j = clamp((int32_t)at, 0, SK_N - 1);
+        y = rise(v->y[j]);
+        cv_rect(a, 0, b - a, 105, mix(PP->red, PP->paper, 1));
+        curve(v->y, PP->ink, 1);
+        cv_rect(x - 1, 0, 3, y, PP->red);
+        cv_rect(x - 3 - (int32_t)(v->prs * 9.0f), y - 3, 7 + 2 * (int32_t)(v->prs * 9.0f), 5, PP->red);
+        cv_rect(0, 105, 240, 23, PP->paper);
+        gauge(8, "PRESS", v->prs);
+        gauge(126, "DEEP", v->dp);
+    } else if (ui.page == 2) {           /* the needle's way along the string in red, the sound it draws in ink */
         int32_t py = 0, qy = 0;
         float h = 1.0f + 14.0f * (float)sk_p[P_EDGE] * (float)sk_p[P_EDGE] / 9801.0f;
-        lab(6, 0, "PATH ALONG THE STRING", C_GRAY); lab(6, 60, "ONE CYCLE OF SOUND", C_GRAY);
         for (i = 0; i <= 228; i++) {
             float x = sk_path(sk_p[P_PATH], (float)(i % 228) / 228.0f), u = x * 63.0f, y;
             int32_t a, b;
@@ -439,35 +483,41 @@ static void view(const sk_voice_t *v, int live)
             u -= (float)j;
             u = fm_clampf((u * u * (3.0f - 2.0f * u) - 0.5f) * h + 0.5f, 0.0f, 1.0f);
             y = v->y[j] + (v->y[j + 1] - v->y[j]) * u;
-            a = 54 - (int32_t)(x * 36.0f); b = clamp(100 - (int32_t)(y * 24.0f), 76, 126);
-            if (i) { cv_line(5 + i, py, 6 + i, a, C_B); cv_line(5 + i, qy, 6 + i, b, C_WHITE); }
+            a = 53 - (int32_t)(x * 34.0f); b = 101 - (int32_t)(25.0f * fm_tanhf(y * 1.15f));
+            if (i) { inked(5 + i, py, 6 + i, a, PP->red); inked(5 + i, qy, 6 + i, b, PP->ink); }
             py = a; qy = b;
         }
+        cv_rect(6, 0, text_w(&FONT_XS, "NEEDLE'S PATH") + 6, 15, PP->paper); lab(8, 0, "NEEDLE'S PATH", PP->red);
+        cv_rect(6, 59, text_w(&FONT_XS, "ONE CYCLE") + 6, 15, PP->paper); lab(8, 59, "ONE CYCLE", PP->ink);
     } else if (ui.page == 3) {
-        lab(6, 2, "WHAT YOUR FINGER MOVES", C_GRAY);
-        reach(26, "PRESS", "TENSION", sk_p[P_PT], v->prs, C_A);
-        reach(50, "DEEP", "TENSION", sk_p[P_DT], v->dp * v->dp, C_B);
-        reach(74, "DEEP", "LEASH", sk_p[P_DL], v->dp, C_B);
-        reach(98, "DEEP", "POINT", sk_p[P_DP], v->dp, C_B);
+        lab(8, 2, "WHAT YOUR FINGER MOVES", PP->soft);
+        reach(27, "PRESS", "TENSION", sk_p[P_PT], v->prs);
+        reach(52, "DEEP", "TENSION", sk_p[P_DT], v->dp * v->dp);
+        reach(77, "DEEP", "LEASH", sk_p[P_DL], v->dp);
+        reach(102, "DEEP", "POINT", sk_p[P_DP], v->dp);
     } else if (ui.page == 4) {
         spectrum(v);
-    } else {                             /* the velocity curves, and where the last note fell on each */
+    } else {                             /* the velocity curves, the needle where the last note fell on each */
         for (i = 0; i < 2; i++) {
             int32_t x0 = 6 + i * 122, py = 0;
-            uint16_t c = i ? C_B : C_A;
-            lab(x0, 0, i ? "MIDI" : "KEYS", c);
+            cv_rect(x0 - 6, 0, 122, 18, PP->paper);
+            lab(x0, 1, i ? "MIDI" : "KEYS", PP->ink);
             if (hit_in[i]) {
                 char t[12] = "";
                 catn(t, hit_in[i]); cat(t, " > "); catn(t, hit_out[i]);
-                lab(x0 + 106 - text_w(&FONT_XS, t), 0, t, C_GRAY);
+                labr(x0 + 106, 1, t, PP->soft);
             }
-            cv_rect(x0, 20, 1, 105, C_LINE); cv_rect(x0, 124, 107, 1, C_LINE);
+            cv_rect(x0, 20, 1, 105, PP->ink); cv_rect(x0, 124, 107, 1, PP->ink);
             for (j = 1; j <= 127; j += 3) {
-                int32_t x = x0 + j * 106 / 127, y = 124 - vcurve(st.g[i], j) * 102 / 127;
-                if (j > 1) cv_line(x - 2, py, x, y, c);
+                int32_t x = x0 + j * 106 / 127, y = 123 - vcurve(st.g[i], j) * 100 / 127;
+                if (j > 1) inked(x - 2, py, x, y, PP->ink);
                 py = y;
             }
-            if (hit_in[i]) cv_rect(x0 + hit_in[i] * 106 / 127 - 3, 124 - hit_out[i] * 102 / 127 - 3, 7, 7, C_WHITE);
+            if (hit_in[i]) {
+                int32_t x = x0 + hit_in[i] * 106 / 127, y = 124 - hit_out[i] * 100 / 127;
+                for (j = y; j < 124; j += 4) cv_rect(x, j, 1, 2, PP->red);
+                point(x, y);
+            }
         }
     }
     cv_blit(0, 28);
@@ -475,56 +525,50 @@ static void view(const sk_voice_t *v, int live)
 static void draw(void)
 {
     static const char N[12][3] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    static const uint8_t X[PG] = {6, 49, 91, 126, 163, 199};
     static sk_voice_t still;             /* nothing plays: a string at rest */
     int n = newest(), i;
     const sk_voice_t *v = n >= 0 ? &sk_v[n] : &still;
     char t[24];
     if (still.semi < 1.0f) still.semi = 57.0f;
-    cv_begin(240, 26, C_BLACK);
+    cv_begin(240, 28, PP->paper);
     if (plat_ms() < ui.msg_until) {
-        int32_t x = cv_text(6, 3, &FONT_B, ui.msg[0], C_WHITE);
-        cv_text(x + 8, 3, &FONT_B, ui.msg[1], C_A);
+        int32_t x = cv_text(6, 3, &FONT_B, ui.msg[0], PP->ink);
+        cv_text(x + 8, 3, &FONT_B, ui.msg[1], PP->red);
     } else {
-        int32_t x = cv_text(6, 3, &FONT_B, sound(ui.snd)->name, C_WHITE);
-        if (ui.edited) cv_text(x + 3, 3, &FONT_B, "*", C_A);
+        int32_t x = cv_text(6, 3, &FONT_B, sound(ui.snd)->name, PP->ink);
+        if (ui.edited) cv_text(x + 3, 3, &FONT_B, "*", PP->red);
         t[0] = 0; cat(t, "LOAD "); catn(t, (int32_t)(load_pm / 10u)); cat(t, "%");
         if (sk_max < SK_V) { cat(t, " V"); catn(t, sk_max); }
-        cv_text(196 - text_w(&FONT_XS, t), 7, &FONT_XS, t, sk_max < SK_V ? C_A : C_DIM);
+        labr(196, 7, t, sk_max < SK_V ? PP->red : PP->soft);
         t[0] = 0;
         if (n >= 0) { cat(t, N[v->note % 12]); catn(t, v->note / 12 - 1); }
-        cv_text(234 - text_w(&FONT_B, t), 3, &FONT_B, t, C_A);
+        cv_text(234 - text_w(&FONT_B, t), 3, &FONT_B, t, PP->red);
     }
+    cv_rect(0, 27, 240, 1, PP->ink);
     cv_blit(0, 0);
     view(v, n >= 0);
-    cv_begin(240, 80, C_BLACK);
+    cv_begin(240, 84, PP->panel);        /* the recorder's own plate */
+    cv_rect(0, 0, 240, 1, PP->ink);
     for (i = 0; i < PG; i++) {
-        static const uint8_t X[PG] = {4, 48, 90, 125, 162, 199};
-        lab(X[i], 0, PGN[i], i == ui.page ? C_WHITE : C_DIM);
-        if (i == ui.page) cv_rect(X[i], 16, text_w(&FONT_XS, PGN[i]), 2, C_A);
+        if (i == ui.page) cv_rect(X[i] - 4, 3, text_w(&FONT_XS, PGN[i]) + 8, 18, PP->ink);
+        lab(X[i], 4, PGN[i], i == ui.page ? PP->panel : PP->soft);
     }
     for (i = 0; i < 4; i++) {
-        int p = ui.page * 4 + i, x = 6 + i * 59, w;
+        int p = ui.page * 4 + i, x = 8 + i * 59;
         if (ui.page == PG_SETUP) {
             int g = st.g[i];
-            lab(x, 26, GN[i], C_GRAY);
-            lab(x, 44, i < G_COLOUR ? VCN[g] : i == G_COLOUR ? COL[g].name : !g ? "DEVICE" : plat_usb_host_state() == USBH_CONNECTED ? "HOST OK" : "HOST...", C_WHITE);
-            if (i == G_COLOUR) { cv_rect(x, 64, 25, 4, C_A); cv_rect(x + 25, 64, 25, 4, C_B); }
+            lab(x, 28, GN[i], PP->soft);
+            lab(x, 46, i < G_PAPER ? VCN[g] : i == G_PAPER ? PAPN[g & 1] : !g ? "DEVICE" : plat_usb_host_state() == USBH_CONNECTED ? "HOST OK" : "HOST...", PP->ink);
             continue;
         }
-        w = sk_p[p];
         value(p, t);
-        lab(x, 26, PN[p], C_GRAY);
-        cv_text(x, 42, p == P_PATH ? &FONT_XS : &FONT_B, t, C_WHITE);
-        cv_rect(x, 64, 50, 4, C_LINE);
-        if (hand(p)) {
-            w = (w - 50) * 25 / 49;
-            cv_rect(w < 0 ? x + 25 + w : x + 25, 64, w < 0 ? -w : w, 4, C_A);
-            cv_rect(x + 25, 62, 1, 8, C_GRAY);
-        } else {
-            cv_rect(x, 64, p == P_PATH ? (w + 1) * 50 / 4 : w * 50 / 99, 4, C_A);
-        }
+        lab(x, 28, PN[p], PP->soft);
+        cv_text(x, p == P_PATH ? 45 : 43, p == P_PATH ? &FONT_XS : &FONT_B, t, PP->ink);
+        ruler(x, 73, 48, p == P_PATH ? 3 : 10);
+        pointer(x + (p == P_PATH ? sk_p[p] * 48 / 3 : hand(p) ? 24 + (sk_p[p] - 50) * 24 / 49 : sk_p[p] * 48 / 99), 74);
     }
-    cv_blit(0, 160);
+    cv_blit(0, 156);
     for (i = TRAIL - 1; i > 0; i--) { int j; for (j = 0; j < SK_N; j++) trail[i][j] = trail[i - 1][j]; }
     for (i = 0; i < SK_N; i++) trail[0][i] = v->y[i];
 }
@@ -532,7 +576,7 @@ void app_ui_init(void)
 {
     palette_set(1);
     touch_on(1);
-    lcd_fill(0, 0, 240, 240, C_BLACK);
+    lcd_fill(0, 0, 240, 240, PP->paper);
     ui.dirty = 1;
 }
 void app_frame(void)
@@ -563,7 +607,7 @@ int app_expect(const char *what, int *got)
     else if (!strcmp(what, "track")) *got = sk_p[P_TRACK];
     else if (!strcmp(what, "keyvel")) *got = hit_out[0];
     else if (!strcmp(what, "midivel")) *got = hit_out[1];
-    else if (!strcmp(what, "colour")) *got = st.g[G_COLOUR];
+    else if (!strcmp(what, "paper")) *got = st.g[G_PAPER];
     else if (!strcmp(what, "tension")) *got = sk_p[P_TENS];
     else if (!strcmp(what, "leashed")) *got = newest() < 0 ? -1 : (int)(sk_v[newest()].leash * 100.0f);
     else return 0;

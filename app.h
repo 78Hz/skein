@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include "plat.h"
 #define APP_NAME "SKEIN"
-#define APP_SPLASH_RGB RGB(255, 120, 80)
+#define APP_SPLASH_RGB RGB(238, 228, 202)
 #define APP_BLOCK 128u                   /* 2.9 ms */
 #define APP_TOUCH
 #define APP_OVERLOAD                     /* the render ran long: a voice fewer */

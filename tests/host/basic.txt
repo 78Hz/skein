@@ -93,6 +93,7 @@ key 7 up
 wait 1500
 shot setup.png
 turn K3 1
-expect colour 1
+expect paper 1
 tap SAVE
 wait 1500
+shot smoked.png
