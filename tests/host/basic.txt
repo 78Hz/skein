@@ -12,12 +12,18 @@ wait 200
 expect held 0
 wait 12000
 expect voices 0
-# MPE: strike, lean, push deep: WIRE CHOIR snaps onto its leash
+# MPE: strike, lean, push deep: with D>LEASH up, the string is pulled onto the note
 midi TRS D1 00 00
 midi TRS B1 4A 00
 midi TRS 91 2D 60
 wait 200
 expect leashed 0
+tap HOME
+tap SEL
+tap SEL
+tap SEL
+turn K3 45
+tap HOME
 midi TRS D1 60 00
 wait 700
 tap SEL
@@ -33,11 +39,11 @@ expect leashed 69
 shot hand.png
 tap SEL
 wait 900
-shot space_deep.png
+shot tune_deep.png
 midi TRS B1 4A 00
 wait 900
 expect leashed 0
-shot space.png
+shot tune.png
 # stealing
 midi TRS 92 30 50
 midi TRS 93 34 50
@@ -67,3 +73,26 @@ turn PRESET -1
 expect sound 12
 expect leash 10
 tap SAVE
+# the settings: the curves, the colours
+midi TRS 91 3C 40
+wait 50
+expect midivel 64
+midi TRS 81 3C 40
+tap HOME
+turn SELECT -1
+expect page 5
+turn K2 2
+midi TRS 91 3C 40
+wait 50
+expect midivel 23
+midi TRS 81 3C 40
+turn K1 -1
+key 7 down 60
+wait 100
+key 7 up
+wait 1500
+shot setup.png
+turn K3 1
+expect colour 1
+tap SAVE
+wait 1500

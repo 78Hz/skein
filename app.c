@@ -1,14 +1,15 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /* SKEIN: MIDI, the knobs, the sounds and the screen. The engine is skein.c.
  * SEL / SELECT the page, HOME the first; K1..K4 its values; ALGORITHM the LEASH, on any page; PRESET the sound;
- * SAVE keeps the sound (in a user place) and starts with it; GLO the USB port, device or host; PLAY all notes off;
+ * SAVE keeps the sound (in a user place) and starts with it, on SETUP the settings alone; GLO the USB port, device or host; PLAY all notes off;
  * OCT- / OCT+ the FM-1's own keys. */
 #include "fastmath.h"
 #include "mpe_in.h"
 #include "skein.h"
 
 #define LOCAL 16                         /* the "channel" of the FM-1's own keys */
-#define PG 5
+#define PG 6
+#define PG_SETUP 5
 #define NUSER 12
 static mpe_t M;
 static volatile uint32_t load_pm;        /* the render's time, per mille of a block */
@@ -16,6 +17,32 @@ static uint8_t own_prs[NKEYS], own_note[NKEYS], wheel;
 #define EVN 32u                          /* the FM-1's own keys, from the main loop to the render */
 static struct { uint8_t on, note, vel; } ev[EVN];
 static volatile uint32_t ev_w, ev_r;
+
+/* ------------------------------------------------------------------------------------------ the store --- */
+#define STORE_V1 0x314B5353u             /* "SSK1": before TRACK, with the reverb */
+#define STORE_MAGIC 0x324B5353u          /* "SSK2" */
+enum { G_KEYS, G_MIDI, G_COLOUR, G_USB, G_N };               /* the settings, the SETUP page's knobs */
+static struct { uint32_t magic; uint8_t start, g[G_N], rsv[3]; sk_sound_t u[NUSER]; } st;      /* u[].name[0] 0: empty */
+
+/* ------------------------------------------------------------------------------------- the velocity curves --- */
+enum { VC_N = 7 };
+static const char *const VCN[VC_N] = {"SOFTER", "SOFT", "LINEAR", "HARD", "HARDER", "S-CURVE", "FIXED"};
+static uint8_t hit_in[2], hit_out[2];    /* the last note's velocity, before and after: keys, MIDI */
+static int vcurve(int c, int vel)        /* 1..127 -> 1..127 */
+{
+    static const float G[5] = {0.4f, 0.65f, 1.0f, 1.6f, 2.5f};
+    float x = (float)vel * (1.0f / 127.0f);
+    if (c == 6) return 100;
+    if (c == 5) x = x * x * (3.0f - 2.0f * x);
+    else x = fm_exp2f(fm_log2f(x) * G[c]);
+    return (int)clamp((int32_t)(x * 127.0f + 0.5f), 1, 127);
+}
+static int velocity(int which, int vel)
+{
+    int out = vcurve(st.g[which], vel);
+    hit_in[which] = (uint8_t)vel; hit_out[which] = (uint8_t)out;
+    return out;
+}
 
 /* ------------------------------------------------------------------------------------- the spectrum's ear --- */
 #define EAR 512
@@ -38,7 +65,7 @@ static void midi_in(void)
     uint32_t pkt;
     int port;
     while (ev_r != ev_w) {
-        if (ev[ev_r % EVN].on) sk_note_on(LOCAL, ev[ev_r % EVN].note, ev[ev_r % EVN].vel);
+        if (ev[ev_r % EVN].on) sk_note_on(LOCAL, ev[ev_r % EVN].note, velocity(G_KEYS, ev[ev_r % EVN].vel ? ev[ev_r % EVN].vel : 1));
         else sk_note_off(LOCAL, ev[ev_r % EVN].note);
         ev_r++;
     }
@@ -47,7 +74,7 @@ static void midi_in(void)
         int d1 = (int)(pkt >> 16 & 0x7Fu), d2 = (int)(pkt >> 24 & 0x7Fu), ch = (int)(st & 15u);
         if (st < 0x80u || st >= 0xF0u) continue;
         mpe_in(&M, (int)st, d1, d2);
-        if ((st & 0xF0u) == 0x90u && d2) sk_note_on(ch, d1, d2);
+        if ((st & 0xF0u) == 0x90u && d2) sk_note_on(ch, d1, velocity(G_MIDI, d2));
         else if ((st & 0xE0u) == 0x80u) sk_note_off(ch, d1);
         else if ((st & 0xF0u) == 0xB0u) {
             if (d1 == 1) wheel = (uint8_t)d2;
@@ -101,13 +128,11 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
 void app_panic(void) { sk_all_off(1); }
 void app_overload(void) { if (sk_max > 3) sk_max--; }
 
-/* ------------------------------------------------------------------------------------------- the store --- */
-#define STORE_MAGIC 0x314B5353u          /* "SSK1" */
-static struct { uint32_t magic; uint8_t start, usb_host, rsv[2]; sk_sound_t u[NUSER]; } st;   /* u[].name[0] 0: empty */
+/* --------------------------------------------------------------------------------------- the UI's state --- */
 static struct {
     char msg[2][24];
     uint32_t msg_until, keys, btn, drawn;
-    uint8_t page, snd, dirty, edited;
+    uint8_t page, snd, dirty, edited, unkept;                /* unkept: a setting SAVE has not stored */
     int8_t oct;
 } ui;
 static int sound_ok(const sk_sound_t *s)
@@ -143,11 +168,18 @@ void app_say(const char *a, const char *b)
     ui.dirty = 1;
     if (ann_on()) { t[0] = 0; cat(t, ui.msg[0]); cat(t, " "); cat(t, ui.msg[1]); ann_say(t, 0, ANN_NOW); }
 }
-static const char *const PGN[PG] = {"STRING", "TOUCH", "SCAN", "HAND", "SPACE"};
-static const char *const PN[SK_NP] = {"TENSION", "UNEVEN", "HARDEN", "LOSS", "STRIKE", "BOW", "POINT", "WIDTH", "PATH", "EDGE", "SPREAD", "LEASH",
-    "P>TENS", "D>TENS", "D>LEASH", "D>POINT", "ROOM", "DECAY", "RELEASE", "LEVEL"};
+static const char *const PGN[PG] = {"STRING", "TOUCH", "SCAN", "HAND", "TUNE", "SETUP"};
+static const char *const PN[SK_NP] = {"TENSION", "UNEVEN", "HARDEN", "LOSS", "STRIKE", "BOW", "POINT", "WIDTH", "PATH", "EDGE", "SPREAD", "LEVEL",
+    "P>TENS", "D>TENS", "D>LEASH", "D>POINT", "TRACK", "LEASH", "RELEASE", "FINE"};
+static const char *const GN[G_N] = {"KEYS VEL", "MIDI VEL", "COLOUR", "USB"};
+/* the palettes: the sound, the hand */
+#define NCOL 6
+static const struct { char name[8]; uint16_t a, b; } COL[NCOL] = {
+    {"LICHEN", RGB(196, 232, 92), RGB(186, 156, 255)}, {"GLACIER", RGB(120, 214, 255), RGB(255, 150, 190)},
+    {"BRASS", RGB(255, 200, 84), RGB(110, 224, 200)}, {"ORCHID", RGB(240, 130, 255), RGB(140, 235, 170)},
+    {"CHALK", RGB(236, 232, 220), RGB(150, 165, 185)}, {"EMBER", RGB(255, 120, 80), RGB(90, 220, 210)}};
 static const char *const PATHN[4] = {"STRAIGHT", "RETURN", "SKIP", "WEAVE"};
-static int hand(int p) { return p >= P_PT && p <= P_DP; }
+static int hand(int p) { return (p >= P_PT && p <= P_DP) || p == P_TUNE; }     /* both ways from 0 */
 static void value(int p, char *t)
 {
     int v = sk_p[p];
@@ -178,6 +210,13 @@ static void save(void)                   /* a user sound over itself; a factory 
 {
     int n = ui.snd, i;
     char t[16] = "USER ";
+    if (ui.page == PG_SETUP) {           /* the settings alone */
+        st.magic = STORE_MAGIC;
+        if (plat_store_save(OBJ_SOUNDS, &st, sizeof st) != 0) { app_say("SAVE", "FAILED"); return; }
+        ui.unkept = 0;
+        app_say("SETTINGS", "SAVED");
+        return;
+    }
     if (n < SK_FACTORY && ui.edited) {
         for (i = 0; i < NUSER && st.u[i].name[0]; i++) { }
         if (i == NUSER) { app_say("USER PLACES", "FULL"); return; }
@@ -189,20 +228,47 @@ static void save(void)                   /* a user sound over itself; a factory 
     st.magic = STORE_MAGIC;
     if (plat_store_save(OBJ_SOUNDS, &st, sizeof st) != 0) { app_say("SAVE", "FAILED"); return; }
     ui.snd = (uint8_t)n;
-    ui.edited = 0;
+    ui.edited = ui.unkept = 0;
     if (n >= SK_FACTORY) { catn(t, n - SK_FACTORY + 1); app_say("SAVED", t); }
     else app_say("STARTS WITH", "THIS");
 }
+static int st_ok(void)
+{
+    int i;
+    if (st.magic != STORE_MAGIC || st.start >= SK_FACTORY + NUSER || st.g[G_KEYS] >= VC_N || st.g[G_MIDI] >= VC_N || st.g[G_COLOUR] >= NCOL || st.g[G_USB] > 1) return 0;
+    for (i = 0; i < NUSER; i++) if (st.u[i].name[0] && !sound_ok(&st.u[i])) return 0;
+    return 1;
+}
+static void from_v1(void)                /* the first build's record: its sounds, the reverb's knobs left behind */
+{
+    struct { uint32_t magic; uint8_t start, usb_host, rsv[2]; sk_sound_t u[NUSER]; } o;
+    int i, k;
+    if (plat_store_load(OBJ_SOUNDS, &o, sizeof o) != (int)sizeof o || o.magic != STORE_V1) return;
+    st.start = o.start < SK_FACTORY + NUSER ? o.start : 0;
+    st.g[G_USB] = o.usb_host == 1;
+    for (i = 0; i < NUSER; i++) {
+        const uint8_t *p = o.u[i].p;
+        uint8_t *q = st.u[i].p;
+        if (!o.u[i].name[0] || !sound_ok(&o.u[i])) continue;
+        for (k = 0; k < 12; k++) st.u[i].name[k] = o.u[i].name[k];
+        for (k = 0; k < SK_NP; k++) q[k] = p[k];             /* 0..10 and the hand are where they were */
+        q[P_LEVEL] = p[19]; q[P_TRACK] = 0; q[P_LEASH] = p[11]; q[P_REL] = p[18]; q[P_TUNE] = 50;
+    }
+    st.magic = STORE_MAGIC;
+}
 void app_init(void)
 {
-    int i, ok;
+    int i;
     mpe_reset(&M);
     sk_init();
-    ok = plat_store_load(OBJ_SOUNDS, &st, sizeof st) == (int)sizeof st && st.magic == STORE_MAGIC && st.start < SK_FACTORY + NUSER && st.usb_host <= 1;
-    for (i = 0; ok && i < NUSER; i++) if (st.u[i].name[0] && !sound_ok(&st.u[i])) ok = 0;
-    if (!ok) { uint8_t *b = (uint8_t *)&st; for (i = 0; i < (int)sizeof st; i++) b[i] = 0; }
+    if (plat_store_load(OBJ_SOUNDS, &st, sizeof st) != (int)sizeof st || !st_ok()) {
+        uint8_t *b = (uint8_t *)&st;
+        for (i = 0; i < (int)sizeof st; i++) b[i] = 0;
+        st.g[G_KEYS] = st.g[G_MIDI] = 2;                     /* LINEAR */
+        from_v1();
+    }
     load_sound(filled(st.start) ? st.start : 0);
-    if (st.usb_host) plat_usb_host(1);
+    if (st.g[G_USB]) plat_usb_host(1);
 }
 static void key_ev(int on, uint32_t note, uint32_t vel)
 {
@@ -218,6 +284,15 @@ static void knob(int p, int32_t e)
     ui.edited = 1;
     value(p, t);
     app_say(PN[p], t);
+}
+static void setting(int g, int32_t e)
+{
+    static const uint8_t TOP[G_N] = {VC_N - 1, VC_N - 1, NCOL - 1, 1};
+    uint8_t was = st.g[g];
+    st.g[g] = (uint8_t)clamp((int32_t)was + e, 0, TOP[g]);
+    if (g == G_USB && st.g[g] != was) plat_usb_host(st.g[g]);
+    if (st.g[g] != was) ui.unkept = 1;
+    app_say(GN[g], g < G_COLOUR ? VCN[st.g[g]] : g == G_COLOUR ? COL[st.g[g]].name : st.g[g] ? "HOST" : "DEVICE");
 }
 static void input(void)
 {
@@ -236,7 +311,7 @@ static void input(void)
     if (hit >> B_HOME & 1u) { ui.page = 0; ui.dirty = 1; }
     if (hit >> B_PLAY & 1u) { uint32_t f = plat_lock(); sk_all_off(0); plat_unlock(f); app_say("NOTES", "OFF"); }
     if (hit >> B_SAVE & 1u) save();
-    if (hit >> B_GLO & 1u) { st.usb_host ^= 1u; plat_usb_host(st.usb_host); app_say("USB", st.usb_host ? "HOST" : "DEVICE"); }
+    if (hit >> B_GLO & 1u) setting(G_USB, st.g[G_USB] ? -1 : 1);
     if (hit & (1u << B_OCTDN | 1u << B_OCTUP)) {
         ui.oct = (int8_t)clamp(ui.oct + (hit >> B_OCTUP & 1u ? 1 : -1), -3, 3);
         t[0] = 0; if (ui.oct > 0) cat(t, "+"); catn(t, ui.oct);
@@ -245,17 +320,17 @@ static void input(void)
     if ((e = plat_enc(EN_SELECT)) != 0) { ui.page = (uint8_t)((ui.page + (e > 0 ? 1u : PG - 1u)) % PG); ui.dirty = 1; }
     if ((e = plat_enc(EN_PRESET)) != 0) turn_sound(e > 0 ? 1 : -1);
     if ((e = plat_enc(EN_ALGO)) != 0) knob(P_LEASH, e);
-    for (k = 0; k < 4u; k++) if ((e = plat_enc(EN_K1 + (int)k)) != 0) knob(ui.page * 4 + (int)k, e);
+    for (k = 0; k < 4u; k++) if ((e = plat_enc(EN_K1 + (int)k)) != 0) { if (ui.page == PG_SETUP) setting((int)k, e); else knob(ui.page * 4 + (int)k, e); }
     ui.keys = keys;
     ui.btn = btn;
     plat_glow(1);
-    plat_leds(btn | (ui.edited ? 1u << B_SAVE : 0u) | (st.usb_host ? 1u << B_GLO : 0u), keys);
+    plat_leds(btn | (ui.edited || ui.unkept ? 1u << B_SAVE : 0u) | (st.g[G_USB] ? 1u << B_GLO : 0u), keys);
 }
 void app_input_only(void) { input(); }
 
 /* ----------------------------------------------------------------------------------------- the screen --- */
-#define C_A RGB(255, 120, 80)
-#define C_B RGB(90, 220, 210)
+#define C_A COL[st.g[G_COLOUR]].a
+#define C_B COL[st.g[G_COLOUR]].b
 #define TRAIL 7
 static float trail[TRAIL][SK_N];
 static float fr[EAR], fi[EAR];
@@ -346,7 +421,7 @@ static void view(const sk_voice_t *v, int live)
     } else if (ui.page == 1) {
         float at = live ? v->at : 2.0f + 59.0f * (float)sk_p[P_POINT] / 99.0f;
         int32_t x = 6 + (int32_t)(at * 227.0f / 63.0f), w = 7 + sk_p[P_WIDTH] * 29 / 99, a = clamp(x - w, 0, 239), b = clamp(x + w, 1, 240);
-        cv_rect(a, 0, b - a, 110, RGB(40, 24, 18));
+        cv_rect(a, 0, b - a, 110, dim(C_A, 1));
         cv_rect(6, 64, 228, 1, C_LINE);
         curve(v->y, C_WHITE);
         cv_rect(x - 1, 4, 3, 12 + (int32_t)(v->prs * 40.0f), C_A);
@@ -374,8 +449,26 @@ static void view(const sk_voice_t *v, int live)
         reach(50, "DEEP", "TENSION", sk_p[P_DT], v->dp * v->dp, C_B);
         reach(74, "DEEP", "LEASH", sk_p[P_DL], v->dp, C_B);
         reach(98, "DEEP", "POINT", sk_p[P_DP], v->dp, C_B);
-    } else {
+    } else if (ui.page == 4) {
         spectrum(v);
+    } else {                             /* the velocity curves, and where the last note fell on each */
+        for (i = 0; i < 2; i++) {
+            int32_t x0 = 6 + i * 122, py = 0;
+            uint16_t c = i ? C_B : C_A;
+            lab(x0, 0, i ? "MIDI" : "KEYS", c);
+            if (hit_in[i]) {
+                char t[12] = "";
+                catn(t, hit_in[i]); cat(t, " > "); catn(t, hit_out[i]);
+                lab(x0 + 106 - text_w(&FONT_XS, t), 0, t, C_GRAY);
+            }
+            cv_rect(x0, 20, 1, 105, C_LINE); cv_rect(x0, 124, 107, 1, C_LINE);
+            for (j = 1; j <= 127; j += 3) {
+                int32_t x = x0 + j * 106 / 127, y = 124 - vcurve(st.g[i], j) * 102 / 127;
+                if (j > 1) cv_line(x - 2, py, x, y, c);
+                py = y;
+            }
+            if (hit_in[i]) cv_rect(x0 + hit_in[i] * 106 / 127 - 3, 124 - hit_out[i] * 102 / 127 - 3, 7, 7, C_WHITE);
+        }
     }
     cv_blit(0, 28);
 }
@@ -405,11 +498,20 @@ static void draw(void)
     view(v, n >= 0);
     cv_begin(240, 80, C_BLACK);
     for (i = 0; i < PG; i++) {
-        lab(6 + i * 47, 0, PGN[i], i == ui.page ? C_WHITE : C_DIM);
-        if (i == ui.page) cv_rect(6 + i * 47, 16, 40, 2, C_A);
+        static const uint8_t X[PG] = {4, 48, 90, 125, 162, 199};
+        lab(X[i], 0, PGN[i], i == ui.page ? C_WHITE : C_DIM);
+        if (i == ui.page) cv_rect(X[i], 16, text_w(&FONT_XS, PGN[i]), 2, C_A);
     }
     for (i = 0; i < 4; i++) {
-        int p = ui.page * 4 + i, x = 6 + i * 59, w = sk_p[p];
+        int p = ui.page * 4 + i, x = 6 + i * 59, w;
+        if (ui.page == PG_SETUP) {
+            int g = st.g[i];
+            lab(x, 26, GN[i], C_GRAY);
+            lab(x, 44, i < G_COLOUR ? VCN[g] : i == G_COLOUR ? COL[g].name : !g ? "DEVICE" : plat_usb_host_state() == USBH_CONNECTED ? "HOST OK" : "HOST...", C_WHITE);
+            if (i == G_COLOUR) { cv_rect(x, 64, 25, 4, C_A); cv_rect(x + 25, 64, 25, 4, C_B); }
+            continue;
+        }
+        w = sk_p[p];
         value(p, t);
         lab(x, 26, PN[p], C_GRAY);
         cv_text(x, 42, p == P_PATH ? &FONT_XS : &FONT_B, t, C_WHITE);
@@ -458,6 +560,10 @@ int app_expect(const char *what, int *got)
     else if (!strcmp(what, "sound")) *got = ui.snd;
     else if (!strcmp(what, "page")) *got = ui.page;
     else if (!strcmp(what, "leash")) *got = sk_p[P_LEASH];
+    else if (!strcmp(what, "track")) *got = sk_p[P_TRACK];
+    else if (!strcmp(what, "keyvel")) *got = hit_out[0];
+    else if (!strcmp(what, "midivel")) *got = hit_out[1];
+    else if (!strcmp(what, "colour")) *got = st.g[G_COLOUR];
     else if (!strcmp(what, "tension")) *got = sk_p[P_TENS];
     else if (!strcmp(what, "leashed")) *got = newest() < 0 ? -1 : (int)(sk_v[newest()].leash * 100.0f);
     else return 0;

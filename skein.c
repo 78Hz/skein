@@ -5,25 +5,25 @@
 #define FS 44117.6f
 
 const sk_sound_t sk_factory[SK_FACTORY] = {
-    /*             TEN UNE HRD LOS  STR BOW PNT WID  PTH EDG SPR LSH  P>T D>T D>L D>P  ROM DEC REL LEV */
-    {"WIRE CHOIR", {22, 45, 40, 18, 75, 70, 16, 30,  1, 20, 70,  0,  56, 60, 95, 50,  22, 45, 45, 70}},
-    {"SCRAP BELL", {48, 80, 20,  4, 95,  0, 28, 12,  0,  5, 80,  0,  50, 50, 95, 50,  30, 60, 75, 75}},
-    {"GROWL",      { 9, 20, 75, 30, 35, 90, 12, 20,  1, 45, 50, 10,  80, 65, 90, 50,  12, 35, 25, 70}},
-    {"TWO WORLDS", {30, 60, 45, 12, 70, 75, 20, 25,  1, 10, 85, 30,  50, 50, 99, 50,  30, 55, 50, 70}},
-    {"LOOSE ROPE", { 3, 10, 30,  8, 60, 80, 40, 60,  3,  0, 60, 25,  62, 80, 50, 70,  35, 60, 60, 75}},
-    {"BREAKOUT",   {26, 55, 60, 20, 60, 85, 15, 25,  1, 30, 75, 85,  55, 80,  5, 50,  20, 45, 35, 68}},
-    {"TIN GAMELAN",{62, 95, 15,  6, 99, 10, 36,  8,  2, 12, 90, 20,  50, 50, 80, 50,  35, 65, 80, 70}},
-    {"SCRAPE",     {35, 70, 85, 45, 10, 99,  6,  6,  0, 80, 60,  0,  70, 50, 90, 80,  15, 35, 20, 62}},
-    {"HOLLOW ICE", {70, 30, 10,  5, 80, 45, 50, 40,  3,  0, 95, 15,  45, 20, 85, 50,  55, 80, 80, 75}},
-    {"SWARM",      {15, 99, 50, 10, 30, 95, 60, 15,  2, 25, 99,  0,  65, 75, 90, 25,  30, 60, 50, 62}},
-    {"TETHERED",   {40, 50, 35, 15, 85, 60, 18, 28,  1,  8, 60, 60,  50, 70, 20, 50,  25, 50, 45, 70}},
-    {"SLOW METAL", { 6, 85, 55,  3, 45, 85, 30, 45,  1, 15, 85,  5,  58, 90, 75, 35,  50, 85, 90, 72}},
+    /*             TEN UNE HRD LOS STR BOW PNT WID PTH EDG SPR LEV P>T D>T D>L D>P TRK LSH REL TUN */
+    {"WIRE CHOIR", {22, 45, 40, 18, 75, 70, 16, 30,  1, 20, 70, 70, 56, 80, 50, 50,  0,  0, 45, 50}},
+    {"SCRAP BELL", {48, 80, 20,  4, 95,  0, 28, 12,  0,  5, 80, 75, 50, 80, 50, 50, 60,  0, 75, 50}},
+    {"GROWL",      { 9, 20, 75, 30, 35, 90, 12, 20,  1, 45, 50, 70, 80, 65, 50, 50,  0,  0, 25, 50}},
+    {"TWO WORLDS", {30, 60, 45, 12, 70, 75, 20, 25,  1, 10, 85, 70, 50, 50, 99, 50, 50,  0, 50, 50}},
+    {"LOOSE ROPE", { 3, 10, 30,  8, 60, 80, 40, 60,  3,  0, 60, 75, 62, 80, 50, 70,  0,  0, 60, 50}},
+    {"BREAKOUT",   {26, 55, 60, 20, 60, 85, 15, 25,  1, 30, 75, 68, 55, 80,  5, 50,  0, 99, 35, 50}},
+    {"TIN GAMELAN",{62, 95, 15,  6, 99, 10, 36,  8,  2, 12, 90, 70, 50, 30, 50, 50, 99,  0, 80, 50}},
+    {"SCRAPE",     {35, 70, 85, 45, 10, 99,  6,  6,  0, 80, 60, 62, 70, 50, 50, 80,  0,  0, 20, 50}},
+    {"HOLLOW ICE", {70, 30, 10,  5, 80, 45, 50, 40,  3,  0, 95, 75, 45, 20, 50, 50, 99,  0, 80, 50}},
+    {"SWARM",      {15, 99, 50, 10, 30, 95, 60, 15,  2, 25, 99, 62, 65, 75, 50, 25,  0,  0, 50, 50}},
+    {"TETHERED",   {40, 50, 35, 15, 85, 60, 18, 28,  1,  8, 60, 70, 50, 70, 20, 50,  0, 70, 45, 50}},
+    {"SLOW METAL", { 6, 85, 55,  3, 45, 85, 30, 45,  1, 15, 85, 72, 58, 90, 50, 35,  0,  0, 90, 50}},
 };
 uint8_t sk_p[SK_NP];
 sk_voice_t sk_v[SK_V];
 int sk_max = SK_V;
 static uint32_t ages;
-static float pathT[4][258], leashT[258], unevT[SK_N];
+static float pathT[4][258], unevT[SK_N];
 
 static float wrap(float x) { return x - fm_floorf(x); }
 float sk_path(int p, float x)
@@ -40,7 +40,6 @@ void sk_init(void)
     for (i = 0; i < 258; i++) {
         float x = (float)(i & 255) * (1.0f / 256.0f);
         for (k = 0; k < 4; k++) pathT[k][i] = sk_path(k, x);
-        leashT[i] = fm_sin_turns(x) + 0.4f * fm_sin_turns(wrap(2.0f * x)) + 0.25f * fm_sin_turns(wrap(3.0f * x));
     }
     pathT[0][256] = pathT[2][256] = 1.0f;                    /* these two run off the end: both ends are tied, so silent */
     for (i = 0; i < SK_N; i++) unevT[i] = fm_sin_turns((float)(i * 7 % 63) * (1.0f / 63.0f));
@@ -53,7 +52,7 @@ static float B(int i) { return ((float)sk_p[i] - 50.0f) * (1.0f / 49.0f); }
 static void start(sk_voice_t *v, int ch, int note, int vel)
 {
     int j;
-    float w = 2.0f + 12.0f * P(P_WIDTH), at = 2.0f + 59.0f * P(P_POINT), s = 1.1f * P(P_STRK) * (float)vel * (1.0f / 127.0f);
+    float w = 2.0f + 12.0f * P(P_WIDTH), at = 2.0f + 59.0f * P(P_POINT), s = fm_maxf(1.1f * P(P_STRK) * (float)vel * (1.0f / 127.0f), 0.01f);
     for (j = 0; j < SK_N; j++) {
         float d = fm_fabsf((float)j - at) / w;
         v->v[j] = v->r0[j] = v->r1[j] = 0.0f;
@@ -95,32 +94,79 @@ void sk_all_off(int now)
 }
 
 /* ----------------------------------------------------------------------------------------- the string --- */
-typedef struct { float K, un, h, lo, w, iw, f, soft; } coef_t;
+/* The string lives in its own time. A step moves that time on by dt: 1 for 16 samples at the plain speed. TRACK makes
+ * its time run with the note (twice as fast an octave up), so that the whole motion, and so the clang's intervals,
+ * keep their proportion to the pitch. LEASH ties every mass to its place by a spring of its own, tuned to a simple ratio of the
+ * note (tidy() below), while the string's own tension, which spreads the motion's frequencies, lets go. Nothing is added to
+ * the sound: at the end of the leash the masses swing at the note itself, and every partial falls on a harmonic. */
+typedef struct { float K, un, h, lo, dt, kc, iw, f, vb, slope, stick, push, ia2, iw2, soft; int len; } coef_t;
+static float tidy(float l)               /* the leash's ratios, 1/4 1/3 1/2 2/3 1, a landing at each */
+{
+    static const float R[6] = {0.0f, 0.25f, 1.0f / 3.0f, 0.5f, 2.0f / 3.0f, 1.0f};
+    float x = l * 5.0f, u;
+    int i = (int)x;
+    if (i > 4) return 1.0f;
+    u = fm_clampf((x - (float)i - 0.25f) * 2.0f, 0.0f, 1.0f);
+    return R[i] + (R[i + 1] - R[i]) * u * u * (3.0f - 2.0f * u);
+}
+static void coefs(sk_voice_t *v, coef_t *c, float inc)       /* a block's worth */
+{
+    float leash, free, s, w, q, ft, ph;
+    v->prs += ((v->state == 1 ? v->press : 0.0f) - v->prs) * 0.9f;             /* MIDI's steps, not a filter */
+    v->dp += (v->deep - v->dp) * 0.9f;
+    v->at = fm_clampf(2.0f + 59.0f * (P(P_POINT) + 0.5f * B(P_DP) * v->dp), 2.0f, 61.0f);
+    v->leash = leash = fm_clampf(P(P_LEASH) + B(P_DL) * v->dp, 0.0f, 1.0f);
+    free = (1.0f - leash) * (1.0f - leash);
+    c->un = 0.95f * P(P_UNEV);
+    c->K = fm_clampf(0.003f + 0.62f * P(P_TENS) * P(P_TENS) + 0.4f * B(P_PT) * v->prs + 0.62f * B(P_DT) * v->dp * v->dp, 0.002f, 0.55f) * free;
+    c->h = 0.10f * P(P_HARD) * P(P_HARD) * free;
+    c->lo = 0.00012f + 0.006f * P(P_LOSS) * P(P_LOSS);
+    if (v->state == 2) c->lo += 0.0025f * (1.1f - P(P_REL));
+    s = fm_clampf(fm_exp2f(fm_log2f(inc * (FS / 110.0f)) * P(P_TRACK)), 0.125f, 6.0f);
+    ft = inc * tidy(leash);              /* the leash's frequency, cycles a sample */
+    c->len = 16;                         /* a fast string takes shorter steps */
+    while (c->len > 4) {
+        float d = s * (float)c->len * (1.0f / 16.0f);
+        if (d <= 1.5f && d * d * c->K * (1.0f + 0.5f * c->un) <= 0.6f && ft * (float)c->len <= 0.09f) break;
+        c->len >>= 1;
+    }
+    c->dt = s * (float)c->len * (1.0f / 16.0f);
+    ph = fm_minf(ft * (float)c->len * 3.14159265f, 1.2f);
+    w = 2.0f * fm_sin_turns(ph * (1.0f / 6.2831853f)) / c->dt;                 /* exact for the step */
+    c->kc = w * w;
+    q = fm_maxf(1.0f, w * (1.0f / 0.06f));                   /* masses that swing faster need a faster, stronger bow */
+    c->f = v->prs * 0.018f * P(P_BOW) * q * q * free;
+    c->vb = 0.05f * v->prs * q;
+    c->slope = 125.0f / q;
+    c->stick = 0.8f / (leash + 0.001f) / c->dt;              /* a leashed mass is caught by the bow, never thrown past it */
+    c->iw = 1.0f / (2.0f + 8.0f * P(P_WIDTH));
+    /* a bow that sticks and slips makes each swing late: flat. As the leash tightens it lets go, and pushes each mass in
+     * time with its own swing instead, up to a height the pressure sets */
+    c->push = leash * leash * v->prs * P(P_BOW) * fm_minf(0.15f * w, 0.1f);
+    q = 0.15f + 1.3f * v->prs;
+    c->ia2 = 1.0f / (q * q);
+    c->iw2 = w > 0.0001f ? 1.0f / (w * w) : 0.0f;
+}
 static void step(sk_voice_t *v, const coef_t *c)
 {
-    float K, lo = c->lo, f, e = 0.0f, left, at, vb;
+    float e = 0.0f, left = v->y[0], vl = 0.0f, dt = c->dt, kmax = 0.95f / (dt * dt);
     int j;
-    v->prs += ((v->state == 1 ? v->press : 0.0f) - v->prs) * 0.25f;            /* ~1.5 ms: MIDI's steps, not a filter */
-    v->dp += (v->deep - v->dp) * 0.25f;
-    K = fm_clampf(c->K + 0.4f * B(P_PT) * v->prs + 0.62f * B(P_DT) * v->dp * v->dp, 0.002f, 0.55f);
-    f = v->prs * c->f;
-    if (v->state == 2) lo += 0.0025f * (1.1f - P(P_REL));
-    at = v->at = fm_clampf(2.0f + 59.0f * (P(P_POINT) + 0.5f * B(P_DP) * v->dp), 2.0f, 61.0f);
-    v->leash = fm_clampf(P(P_LEASH) + B(P_DL) * v->dp, 0.0f, 1.0f);
-    vb = 0.05f * v->prs;
-    left = v->y[0];
     for (j = 1; j < SK_N - 1; j++) {                         /* left: the neighbour's place before it moved */
-        float y = v->y[j], u = v->v[j], k = K * (1.0f + c->un * unevT[j]), a;
-        if (k > 0.95f) k = 0.95f;
-        a = k * (left - 2.0f * y + v->y[j + 1]) - 0.00002f * y - c->h * y * y * y - lo * u + 0.004f * (v->v[j - 1] - 2.0f * u + v->v[j + 1]);
-        if (f > 0.0f) {
-            float d = fm_fabsf((float)j - at) * c->iw;
-            if (d < 1.0f) { float x = (vb - u) * 125.0f; a += f * (1.0f - d) * 2.0f * x / (1.0f + x * x); }
+        float y = v->y[j], u = v->v[j], k = c->K * (1.0f + c->un * unevT[j]), a;
+        if (k > kmax) k = kmax;
+        a = k * (left - 2.0f * y + v->y[j + 1]) - (0.00002f + c->kc) * y - c->h * y * y * y - c->lo * u + 0.004f * ((c->kc > 0.0f ? vl : v->v[j - 1]) - 2.0f * u + v->v[j + 1]);
+        if (c->f > 0.0f || c->push > 0.0f) {
+            float d = fm_fabsf((float)j - v->at) * c->iw;
+            if (d < 1.0f) {
+                float slip = c->vb - u, x = slip * c->slope, t = c->f * (1.0f - d) * 2.0f * x / (1.0f + x * x), m = fm_fabsf(slip) * c->stick;
+                a += fm_clampf(t, -m, m) + c->push * (1.0f - d) * fm_maxf(1.0f - (y * y + u * u * c->iw2) * c->ia2, -2.0f) * u;
+            }
         }
-        u += a;
+        vl = u;
+        u += a * dt;
         v->v[j] = u;
         left = y;
-        y = fm_clampf(y + u, -3.0f, 3.0f);
+        y = fm_clampf(y + u * dt, -3.0f, 3.0f);
         v->y[j] = y;
         e += fm_fabsf(y);
     }
@@ -148,36 +194,33 @@ static void voice(sk_voice_t *v, float *l, float *r)
 {
     coef_t c;
     const float *pt = pathT[sk_p[P_PATH] & 3];
-    float inc1 = 440.0f / FS * fm_exp2f((v->semi - 69.0f) * (1.0f / 12.0f)), inc, dinc, hard, top, sp = P(P_SPREAD), ph = v->ph, g = v->g, dg;
+    float inc1 = 440.0f / FS * fm_exp2f((v->semi - 69.0f + B(P_TUNE) * 0.49f) * (1.0f / 12.0f)), inc, dinc, hard, top, inv, sp = P(P_SPREAD), ph = v->ph, g = v->g, dg;
     int i, k;
     if (inc1 > 0.35f) inc1 = 0.35f;
     inc = v->inc > 0.0f ? v->inc : inc1;
     dinc = (inc1 - inc) * (1.0f / (float)SK_B);
     v->inc = inc1;
-    c.K = 0.003f + 0.62f * P(P_TENS) * P(P_TENS);
-    c.un = 0.95f * P(P_UNEV); c.h = 0.10f * P(P_HARD) * P(P_HARD); c.lo = 0.00012f + 0.006f * P(P_LOSS) * P(P_LOSS);
-    c.w = 2.0f + 8.0f * P(P_WIDTH); c.iw = 1.0f / c.w; c.f = 0.018f * P(P_BOW);
+    coefs(v, &c, inc1);
+    inv = 1.0f / (float)c.len;
     c.soft = fm_clampf(inc1 * 60.0f - 0.7f, 0.0f, 0.9f);     /* from about C5 up */
     hard = 1.0f + 14.0f * P(P_EDGE) * P(P_EDGE);
     top = 0.33f / (inc1 * 63.0f);                            /* a stair's riser takes a few samples at least */
     if (hard > top) hard = top < 1.0f ? 1.0f : top;
     dg = v->next ? -g * (1.0f / (float)SK_B) : v->state == 2 ? -g * 0.0006f * fm_exp2f(-6.0f * P(P_REL)) : 0.0f;
-    for (k = 0; k < SK_B / 16; k++) {
-        float lv, rest, m = 0.0f;
+    for (k = 0; k < SK_B; k += c.len) {
+        float m = 0.0f;
         step(v, &c);
-        lv = v->leash * v->env * 2.2f; rest = 1.0f - 0.75f * v->leash;
-        for (i = 0; i < 16; i++) {
-            float x = ph * 256.0f, u, a, b, s;
+        for (i = 0; i < c.len; i++) {
+            float x = ph * 256.0f, u, a, b;
             int n = (int)x;
             x -= (float)n;
-            m += 1.0f / 16.0f;
+            m += inv;
             u = (pt[n] + (pt[n + 1] - pt[n]) * x) * (float)(SK_N - 1);
-            a = look(v->r0, v->r1, u, m, hard) * rest;
-            b = look(v->r0, v->r1, (float)(SK_N - 1) - u, m, hard) * rest;
-            s = lv > 0.0f ? lv * (leashT[n] + (leashT[n + 1] - leashT[n]) * x) : 0.0f;
+            a = look(v->r0, v->r1, u, m, hard);
+            b = look(v->r0, v->r1, (float)(SK_N - 1) - u, m, hard);
             g += dg;
-            *l++ += (s + a) * g;
-            *r++ += (s + a + (b - a) * sp) * g;
+            *l++ += a * g;
+            *r++ += (a + (b - a) * sp) * g;
             inc += dinc;
             ph += inc;
             if (ph >= 1.0f) ph -= 1.0f;
@@ -188,28 +231,16 @@ static void voice(sk_voice_t *v, float *l, float *r)
     else if (v->state == 2 && (g < 0.001f || g * v->env < 0.00004f)) v->state = 0;
 }
 
-/* ------------------------------------------------------------------------------------------ the room --- */
-static float d0[1433] PLAT_POOL, d1[1901] PLAT_POOL, d2[2473] PLAT_POOL, d3[3119] PLAT_POOL;
+/* -------------------------------------------------------------------------------------------- the sum --- */
 void sk_render(float *l, float *r)
 {
-    static float dl, dr, z0, z1, z2, z3;
-    static uint32_t w0, w1, w2, w3;
-    float wet = P(P_ROOM), fb = 0.55f + 0.42f * P(P_DECAY), lev = 1.1f * P(P_LEVEL);
+    static float dl, dr;
+    float lev = 1.1f * P(P_LEVEL);
     int i;
     for (i = 0; i < SK_B; i++) l[i] = r[i] = 0.0f;
     for (i = 0; i < SK_V; i++) if (sk_v[i].state) voice(&sk_v[i], l, r);
-    for (i = 0; i < SK_B; i++) {
-        float x, s;
+    for (i = 0; i < SK_B; i++) {         /* the string's standing offset taken out, below 20 Hz */
         dl += 0.003f * (l[i] - dl) + 1e-18f; dr += 0.003f * (r[i] - dr) + 1e-18f;
         l[i] = (l[i] - dl) * lev; r[i] = (r[i] - dr) * lev;
-        x = (l[i] + r[i]) * 0.2f + 1e-18f;
-        z0 += 0.6f * (d0[w0] - z0); z1 += 0.6f * (d1[w1] - z1); z2 += 0.6f * (d2[w2] - z2); z3 += 0.6f * (d3[w3] - z3);
-        s = 0.5f * (z0 + z1 + z2 + z3);
-        d0[w0] = x + (z0 - s) * fb; d1[w1] = x + (z1 - s) * fb; d2[w2] = x + (z2 - s) * fb; d3[w3] = x + (z3 - s) * fb;
-        if (++w0 >= 1433u) w0 = 0;
-        if (++w1 >= 1901u) w1 = 0;
-        if (++w2 >= 2473u) w2 = 0;
-        if (++w3 >= 3119u) w3 = 0;
-        l[i] += wet * (z0 - z2); r[i] += wet * (z1 - z3);
     }
 }

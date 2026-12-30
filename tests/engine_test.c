@@ -42,11 +42,17 @@ int main(void)
         t = sk_v[0].state;
         CHECK(isfinite(pk) && pk > .08 && pk < 3 && !t, "%-11s struck %.3f  pressed %.3f  peak %.2f  between harmonics %3.0f %%%s", sk_factory[n].name, r1, r2, pk, w, t ? "  STILL SOUNDING" : "");
     }
-    sound(0); sk_p[P_ROOM] = 0; sk_note_on(1, 45, 100); a = run(0, 1, .7f, 0, 0); run(a, 2, .7f, 0, 0);
+    sound(0); sk_note_on(1, 45, 100); a = run(0, 1, .7f, 0, 0); run(a, 2, .7f, 0, 0);
     { double w = off(a, f0); CHECK(w > 80, "off the leash: %.0f %% between the harmonics", w); }
-    sound(0); sk_p[P_ROOM] = 0; sk_p[P_LEASH] = 99; sk_note_on(1, 45, 100); a = run(0, 1, .7f, 0, 1); run(a, 2, .7f, 0, 1);
-    { double w = off(a, f0 * pow(2, 1 / 12.)), b = 0, bf = 0, f; for (f = 112; f < 121; f += .05) { double m = mag(a, 88000, f); if (m > b) b = m, bf = f; }
-      CHECK(w < 10 && fabs(1200 * log2(bf / 116.541)) < 4, "on it, bent a semitone: %.0f %% between, %.2f Hz (116.54)", w, bf); }
+    for (n = 0; n < 4; n++) {            /* the leash: struck and bowed, four registers, bent a semitone */
+        static const int N[4] = {33, 45, 57, 69}; int bow;
+        for (bow = 0; bow < 2; bow++) {
+            double w, g = 440 * pow(2, (N[n] + 1 - 69) / 12.), b = 0, bf = 0, f;
+            sound(0); sk_p[P_LEASH] = 99; sk_note_on(1, N[n], 100); a = run(0, 1, bow * .7f, 0, 1); run(a, 2.5, bow * .7f, 0, 1);
+            w = off(a, g); for (f = g * .97; f < g * 1.03; f += g * .0002) { double m = mag(a, 80000, f); if (m > b) b = m, bf = f; }
+            CHECK(w < 8 && fabs(1200 * log2(bf / g)) < 4, "leashed %3.0f Hz, %s: %.1f %% between, %+.1f cents", g, bow ? "bowed " : "struck", w, 1200 * log2(bf / g));
+        }
+    }
     for (n = 0; n < 4; n++) {            /* every knob at its ends, six voices, full touch */
         double pk = 0; sound(0); for (i = 0; i < SK_NP; i++) sk_p[i] = i == P_PATH ? n : (n & 1) ^ (i & 1 && n > 1) ? 99 : 1;
         for (i = 0; i < 6; i++) sk_note_on(1 + i, 30 + 14 * i, 127);

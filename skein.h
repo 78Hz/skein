@@ -1,14 +1,15 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /* SKEIN's engine: raw scanned synthesis. A note is a string of 64 masses that moves at 5 to several hundred Hz while
  * it is read, end to end, at the note's pitch. The motion is heard as partials between the harmonics. No filter, no
- * levelling, no locked phases: LEASH, a knob and a gesture, is the only thing that pulls the sound into tune. */
+ * levelling, no locked phases: TRACK keeps the clang's intervals
+ * the same from key to key; LEASH, a knob and a gesture, pulls the motion itself onto the note. Both start at nothing. */
 #pragma once
 #include <stdint.h>
 #define SK_V 6
 #define SK_N 64
 #define SK_B 128                         /* the block; the strings step every 16 samples (2,757 a second) */
-enum { P_TENS, P_UNEV, P_HARD, P_LOSS,  P_STRK, P_BOW, P_POINT, P_WIDTH,  P_PATH, P_EDGE, P_SPREAD, P_LEASH,
-       P_PT, P_DT, P_DL, P_DP,  P_ROOM, P_DECAY, P_REL, P_LEVEL, SK_NP };       /* 0..99; P_PATH 0..3; P_PT..P_DP 1..99, 50 none */
+enum { P_TENS, P_UNEV, P_HARD, P_LOSS,  P_STRK, P_BOW, P_POINT, P_WIDTH,  P_PATH, P_EDGE, P_SPREAD, P_LEVEL,
+       P_PT, P_DT, P_DL, P_DP,  P_TRACK, P_LEASH, P_REL, P_TUNE, SK_NP };  /* 0..99; P_PATH 0..3; P_PT..P_DP, P_TUNE 1..99, 50 none */
 typedef struct { char name[12]; uint8_t p[SK_NP]; } sk_sound_t;
 #define SK_FACTORY 12
 extern const sk_sound_t sk_factory[SK_FACTORY];
