@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: MPL-2.0
+# SKEIN: every push tests it in the simulator and builds build/skein.fwsc (the run's "firmware" artifact)
+name: Build
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: fm1-base and Pillow
+        run: |
+          sh get_base.sh
+          python3 -m pip install --quiet pillow
+      - name: JieLi toolchain and AC79 SDK
+        # setup-fm1-toolchain's mirrors (its release assets, checked against their sha256), without its apt step
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SDK: sdk-1.2.14_2026-10-13
+          TC: toolchain-20260730.1
+        run: |
+          set -euo pipefail
+          dir="$HOME/.fm1-toolchain"
+          mkdir -p "$dir" /tmp/fm1dl
+          cd /tmp/fm1dl
+          for tag in "$SDK" "$TC"; do
+            for attempt in 1 2 3; do
+              gh release download "$tag" --repo DimmKirr/setup-fm1-toolchain --clobber \
+                --pattern '*.tar.xz' --pattern '*.tar.xz.sha256' && break
+              sleep 15
+            done
+          done
+          sha256sum -c ./*.sha256
+          for f in ./*.tar.xz; do tar -xJf "$f" -C "$dir"; done
+          mv "$dir/sdk" "$dir/AC79_SDK"
+          test -d "$dir/toolchain" && test -d "$dir/AC79_SDK"
+          echo "JIELI_TOOLCHAIN=$dir/toolchain" >> "$GITHUB_ENV"
+          echo "AC79_SDK=$dir/AC79_SDK" >> "$GITHUB_ENV"
+      - name: Simulator test
+        env:
+          CC: gcc                     # the host's compiler, not the toolchain's clang
+        run: |
+          python3 fm1-base/tools/build.py . --host
+          build/host/skein_host tests/host/basic.txt build/host
+          gcc -O2 -std=gnu99 -ffp-contract=off -DPLAT_HOST -I. -Ifm1-base/include -o build/engine_test tests/engine_test.c skein.c -lm
+          build/engine_test
+      - name: Firmware
+        run: |
+          python3 fm1-base/tools/build.py .
+          mkdir -p out
+          cp build/skein.fwsc build/host/*.png out/
+          (cd out && sha256sum *.fwsc)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: out/

@@ -1,0 +1,466 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/* SKEIN: MIDI, the knobs, the sounds and the screen. The engine is skein.c.
+ * SEL / SELECT the page, HOME the first; K1..K4 its values; ALGORITHM the LEASH, on any page; PRESET the sound;
+ * SAVE keeps the sound (in a user place) and starts with it; GLO the USB port, device or host; PLAY all notes off;
+ * OCT- / OCT+ the FM-1's own keys. */
+#include "fastmath.h"
+#include "mpe_in.h"
+#include "skein.h"
+
+#define LOCAL 16                         /* the "channel" of the FM-1's own keys */
+#define PG 5
+#define NUSER 12
+static mpe_t M;
+static volatile uint32_t load_pm;        /* the render's time, per mille of a block */
+static uint8_t own_prs[NKEYS], own_note[NKEYS], wheel;
+#define EVN 32u                          /* the FM-1's own keys, from the main loop to the render */
+static struct { uint8_t on, note, vel; } ev[EVN];
+static volatile uint32_t ev_w, ev_r;
+
+/* ------------------------------------------------------------------------------------- the spectrum's ear --- */
+#define EAR 512
+static float ear[EAR];                   /* the sound, thinned to about 20 samples a cycle of the note shown */
+static volatile uint32_t ear_w, ear_d = 1;
+static void listen(const float *l, uint32_t n)
+{
+    static float acc;
+    static uint32_t c;
+    uint32_t i;
+    for (i = 0; i < n; i++) {
+        acc += l[i];
+        if (++c >= ear_d) { ear[ear_w % EAR] = acc / (float)c; ear_w++; acc = 0.0f; c = 0; }
+    }
+}
+
+/* ------------------------------------------------------------------------------------------- MIDI --- */
+static void midi_in(void)
+{
+    uint32_t pkt;
+    int port;
+    while (ev_r != ev_w) {
+        if (ev[ev_r % EVN].on) sk_note_on(LOCAL, ev[ev_r % EVN].note, ev[ev_r % EVN].vel);
+        else sk_note_off(LOCAL, ev[ev_r % EVN].note);
+        ev_r++;
+    }
+    while (plat_midi_in(&pkt, &port)) {
+        uint32_t st = (pkt >> 8) & 0xFFu;
+        int d1 = (int)(pkt >> 16 & 0x7Fu), d2 = (int)(pkt >> 24 & 0x7Fu), ch = (int)(st & 15u);
+        if (st < 0x80u || st >= 0xF0u) continue;
+        mpe_in(&M, (int)st, d1, d2);
+        if ((st & 0xF0u) == 0x90u && d2) sk_note_on(ch, d1, d2);
+        else if ((st & 0xE0u) == 0x80u) sk_note_off(ch, d1);
+        else if ((st & 0xF0u) == 0xB0u) {
+            if (d1 == 1) wheel = (uint8_t)d2;
+            else if (d1 == 120 || d1 == 123) sk_all_off(0);
+        }
+    }
+    if (plat_usb_lost()) sk_all_off(0);
+}
+static void touch_voices(void)           /* each voice's touch, from its channel */
+{
+    int i;
+    for (i = 0; i < SK_V; i++) {
+        sk_voice_t *v = &sk_v[i];
+        const mpe_ch_t *c;
+        float b, m;
+        if (v->state != 1) continue;     /* let go: it keeps its last pitch */
+        if (v->ch == LOCAL) {
+            int k;
+            for (k = 0; k < NKEYS; k++) if (own_note[k] == v->note) v->press = (float)own_prs[k] * (1.0f / 127.0f);
+            v->deep = (float)wheel * (1.0f / 127.0f);
+            continue;
+        }
+        c = &M.c[v->ch];
+        b = (float)c->bend * (1.0f / (float)MPE_BEND1); m = (float)M.c[0].bend * (1.0f / (float)MPE_BEND1);
+        v->semi = (float)v->note + (v->ch ? b * (float)M.range + m * (float)M.master_range : b * (float)M.master_range);
+        v->deep = (float)c->timbre * (1.0f / (float)MPE_MAX14);
+        if (v->ch ? M.press_max > 0 : c->press > 0) v->press = (float)c->press * (1.0f / (float)MPE_MAX14);
+        else {                           /* a keyboard without pressure: the wheel bows; a sound that is all bow, velocity */
+            float w = (float)wheel * (1.0f / 127.0f);
+            v->press = sk_p[P_STRK] < 40 ? fm_maxf(w, v->vel * 0.7f) : w;
+        }
+    }
+}
+void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
+{
+    static float l[SK_B], r[SK_B], gain_now;
+    float gain = (float)master_q12 * (7500000.0f / 4096.0f);
+    uint32_t i, t0 = plat_ticks24(), t;
+    midi_in();
+    touch_voices();
+    sk_render(l, r);
+    listen(l, n);
+    for (i = 0; i < n; i++) {
+        gain_now += (gain - gain_now) * 0.004f;
+        lr[2 * i] = (int32_t)(fm_tanhf(l[i] * 0.8f) * gain_now);
+        lr[2 * i + 1] = (int32_t)(fm_tanhf(r[i] * 0.8f) * gain_now);
+    }
+    t = (plat_ticks24() - t0) * 10u / 696u;                  /* 24 MHz ticks; a block is 69,632 */
+    load_pm = t > load_pm ? t : load_pm - (load_pm - t) / 64u;
+}
+void app_panic(void) { sk_all_off(1); }
+void app_overload(void) { if (sk_max > 3) sk_max--; }
+
+/* ------------------------------------------------------------------------------------------- the store --- */
+#define STORE_MAGIC 0x314B5353u          /* "SSK1" */
+static struct { uint32_t magic; uint8_t start, usb_host, rsv[2]; sk_sound_t u[NUSER]; } st;   /* u[].name[0] 0: empty */
+static struct {
+    char msg[2][24];
+    uint32_t msg_until, keys, btn, drawn;
+    uint8_t page, snd, dirty, edited;
+    int8_t oct;
+} ui;
+static int sound_ok(const sk_sound_t *s)
+{
+    int i;
+    for (i = 0; i < SK_NP; i++) if (s->p[i] > (i == P_PATH ? 3 : 99)) return 0;
+    return s->name[11] == 0;
+}
+static int filled(int n) { return n < SK_FACTORY || st.u[n - SK_FACTORY].name[0]; }
+static const sk_sound_t *sound(int n) { return n < SK_FACTORY ? &sk_factory[n] : &st.u[n - SK_FACTORY]; }
+
+/* --------------------------------------------------------------------------------------------- text --- */
+static void cat(char *d, const char *s) { while (*d) d++; while (*s) *d++ = *s++; *d = 0; }
+static void catn(char *d, int32_t v)
+{
+    char t[12];
+    int n = 0;
+    while (*d) d++;
+    if (v < 0) { *d++ = '-'; v = -v; }
+    do { t[n++] = (char)('0' + v % 10); v /= 10; } while (v);
+    while (n) *d++ = t[--n];
+    *d = 0;
+}
+void app_say(const char *a, const char *b)
+{
+    int i;
+    char t[48];
+    for (i = 0; i < 23 && a && a[i]; i++) ui.msg[0][i] = a[i];
+    ui.msg[0][i] = 0;
+    for (i = 0; i < 23 && b && b[i]; i++) ui.msg[1][i] = b[i];
+    ui.msg[1][i] = 0;
+    ui.msg_until = plat_ms() + 1200u;
+    ui.dirty = 1;
+    if (ann_on()) { t[0] = 0; cat(t, ui.msg[0]); cat(t, " "); cat(t, ui.msg[1]); ann_say(t, 0, ANN_NOW); }
+}
+static const char *const PGN[PG] = {"STRING", "TOUCH", "SCAN", "HAND", "SPACE"};
+static const char *const PN[SK_NP] = {"TENSION", "UNEVEN", "HARDEN", "LOSS", "STRIKE", "BOW", "POINT", "WIDTH", "PATH", "EDGE", "SPREAD", "LEASH",
+    "P>TENS", "D>TENS", "D>LEASH", "D>POINT", "ROOM", "DECAY", "RELEASE", "LEVEL"};
+static const char *const PATHN[4] = {"STRAIGHT", "RETURN", "SKIP", "WEAVE"};
+static int hand(int p) { return p >= P_PT && p <= P_DP; }
+static void value(int p, char *t)
+{
+    int v = sk_p[p];
+    t[0] = 0;
+    if (p == P_PATH) cat(t, PATHN[v & 3]);
+    else if (hand(p)) { if (v > 50) cat(t, "+"); catn(t, v - 50); }
+    else catn(t, v);
+}
+
+/* --------------------------------------------------------------------------------------------- UI --- */
+static void load_sound(int n)
+{
+    int i;
+    ui.snd = (uint8_t)n;
+    ui.edited = 0;
+    for (i = 0; i < SK_NP; i++) sk_p[i] = sound(n)->p[i];
+}
+static void turn_sound(int d)
+{
+    int n = ui.snd;
+    char t[16] = "";
+    do n = (n + d + SK_FACTORY + NUSER) % (SK_FACTORY + NUSER); while (!filled(n));
+    load_sound(n);
+    if (n >= SK_FACTORY) { cat(t, "USER "); catn(t, n - SK_FACTORY + 1); }
+    app_say(sound(n)->name, t);
+}
+static void save(void)                   /* a user sound over itself; a factory one into the first empty user place */
+{
+    int n = ui.snd, i;
+    char t[16] = "USER ";
+    if (n < SK_FACTORY && ui.edited) {
+        for (i = 0; i < NUSER && st.u[i].name[0]; i++) { }
+        if (i == NUSER) { app_say("USER PLACES", "FULL"); return; }
+        for (n = 0; n < 12; n++) st.u[i].name[n] = sk_factory[ui.snd].name[n];
+        n = SK_FACTORY + i;
+    }
+    if (n >= SK_FACTORY) for (i = 0; i < SK_NP; i++) st.u[n - SK_FACTORY].p[i] = sk_p[i];
+    st.start = (uint8_t)n;
+    st.magic = STORE_MAGIC;
+    if (plat_store_save(OBJ_SOUNDS, &st, sizeof st) != 0) { app_say("SAVE", "FAILED"); return; }
+    ui.snd = (uint8_t)n;
+    ui.edited = 0;
+    if (n >= SK_FACTORY) { catn(t, n - SK_FACTORY + 1); app_say("SAVED", t); }
+    else app_say("STARTS WITH", "THIS");
+}
+void app_init(void)
+{
+    int i, ok;
+    mpe_reset(&M);
+    sk_init();
+    ok = plat_store_load(OBJ_SOUNDS, &st, sizeof st) == (int)sizeof st && st.magic == STORE_MAGIC && st.start < SK_FACTORY + NUSER && st.usb_host <= 1;
+    for (i = 0; ok && i < NUSER; i++) if (st.u[i].name[0] && !sound_ok(&st.u[i])) ok = 0;
+    if (!ok) { uint8_t *b = (uint8_t *)&st; for (i = 0; i < (int)sizeof st; i++) b[i] = 0; }
+    load_sound(filled(st.start) ? st.start : 0);
+    if (st.usb_host) plat_usb_host(1);
+}
+static void key_ev(int on, uint32_t note, uint32_t vel)
+{
+    if (ev_w - ev_r >= EVN) return;
+    ev[ev_w % EVN].on = (uint8_t)on; ev[ev_w % EVN].note = (uint8_t)note; ev[ev_w % EVN].vel = (uint8_t)vel;
+    __asm__ volatile("" ::: "memory");
+    ev_w++;
+}
+static void knob(int p, int32_t e)
+{
+    char t[16];
+    sk_p[p] = (uint8_t)clamp((int32_t)sk_p[p] + e, hand(p) ? 1 : 0, p == P_PATH ? 3 : 99);
+    ui.edited = 1;
+    value(p, t);
+    app_say(PN[p], t);
+}
+static void input(void)
+{
+    uint32_t keys, btn = plat_buttons(), hit = btn & ~ui.btn, k;
+    int32_t e;
+    char t[8];
+    touch_poll();
+    keys = touch_keys();
+    for (k = 0; k < NKEYS; k++) {
+        uint32_t bit = 1u << k;
+        if ((keys & bit) && !(ui.keys & bit)) { own_prs[k] = 0; own_note[k] = (uint8_t)(53 + (int)k + 12 * ui.oct); key_ev(1, own_note[k], touch_vel(k)); }
+        else if (!(keys & bit) && (ui.keys & bit)) { key_ev(0, own_note[k], 0); own_note[k] = 0; }
+        else if (keys & bit) own_prs[k] = touch_pressure(k);
+    }
+    if (hit >> B_SEL & 1u) { ui.page = (uint8_t)((ui.page + 1u) % PG); ui.dirty = 1; }
+    if (hit >> B_HOME & 1u) { ui.page = 0; ui.dirty = 1; }
+    if (hit >> B_PLAY & 1u) { uint32_t f = plat_lock(); sk_all_off(0); plat_unlock(f); app_say("NOTES", "OFF"); }
+    if (hit >> B_SAVE & 1u) save();
+    if (hit >> B_GLO & 1u) { st.usb_host ^= 1u; plat_usb_host(st.usb_host); app_say("USB", st.usb_host ? "HOST" : "DEVICE"); }
+    if (hit & (1u << B_OCTDN | 1u << B_OCTUP)) {
+        ui.oct = (int8_t)clamp(ui.oct + (hit >> B_OCTUP & 1u ? 1 : -1), -3, 3);
+        t[0] = 0; if (ui.oct > 0) cat(t, "+"); catn(t, ui.oct);
+        app_say("OCTAVE", t);
+    }
+    if ((e = plat_enc(EN_SELECT)) != 0) { ui.page = (uint8_t)((ui.page + (e > 0 ? 1u : PG - 1u)) % PG); ui.dirty = 1; }
+    if ((e = plat_enc(EN_PRESET)) != 0) turn_sound(e > 0 ? 1 : -1);
+    if ((e = plat_enc(EN_ALGO)) != 0) knob(P_LEASH, e);
+    for (k = 0; k < 4u; k++) if ((e = plat_enc(EN_K1 + (int)k)) != 0) knob(ui.page * 4 + (int)k, e);
+    ui.keys = keys;
+    ui.btn = btn;
+    plat_glow(1);
+    plat_leds(btn | (ui.edited ? 1u << B_SAVE : 0u) | (st.usb_host ? 1u << B_GLO : 0u), keys);
+}
+void app_input_only(void) { input(); }
+
+/* ----------------------------------------------------------------------------------------- the screen --- */
+#define C_A RGB(255, 120, 80)
+#define C_B RGB(90, 220, 210)
+#define TRAIL 7
+static float trail[TRAIL][SK_N];
+static float fr[EAR], fi[EAR];
+static void lab(int32_t x, int32_t y, const char *s, uint16_t c) { cv_text(x, y, &FONT_XS, s, c); }
+static uint16_t dim(uint16_t c, int k)   /* k eighths of it */
+{
+    return RGB((c >> 11 << 3) * k / 8, (c >> 5 & 63) * 4 * k / 8, (c & 31) * 8 * k / 8);
+}
+static void curve(const float *y, uint16_t c)
+{
+    int j;
+    int32_t px = 0, py = 0;
+    for (j = 0; j < SK_N; j++) {
+        int32_t x = 6 + j * 227 / (SK_N - 1), v = clamp(64 - (int32_t)(y[j] * 34.0f), 1, 126);
+        if (j) cv_line(px, py, x, v, c);
+        px = x; py = v;
+    }
+}
+static void reach(int32_t y, const char *a, const char *b, int amt, float live, uint16_t c)
+{
+    int32_t w = (amt - 50) * 48 / 49, m = 164, d = (int32_t)((float)w * live);
+    lab(6, y, a, C_GRAY); lab(52, y, b, c);
+    cv_rect(m - 48, y + 4, 97, 8, C_LINE);
+    cv_rect(w < 0 ? m + w : m, y + 4, w < 0 ? -w : w, 8, dim(c, 3));
+    cv_rect(d < 0 ? m + d : m, y + 4, d < 0 ? -d : d, 8, c);
+    cv_rect(m, y + 2, 1, 12, C_WHITE);
+}
+static void spectrum(const sk_voice_t *v)                    /* the partials, against the note's own harmonics */
+{
+    float f0 = 440.0f * fm_exp2f((v->semi - 69.0f) * (1.0f / 12.0f)), mx = 1e-9f, bin;
+    uint32_t w = ear_w, d = (uint32_t)(44117.6f / (f0 * 20.0f));
+    int i, j = 0, len;
+    char t[4];
+    if (d < 1u) d = 1;
+    bin = 44117.6f / (float)ear_d / (float)EAR / f0;         /* a bin, in harmonics */
+    for (i = 0; i < EAR; i++) { fr[i] = ear[(w + (uint32_t)i) % EAR] * (0.5f - 0.5f * fm_cosf(6.2831853f * (float)i / (float)EAR)); fi[i] = 0.0f; }
+    ear_d = d;
+    for (i = 1; i < EAR; i++) {
+        int bit = EAR >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) { float x = fr[i]; fr[i] = fr[j]; fr[j] = x; }
+    }
+    for (len = 2; len <= EAR; len <<= 1) {
+        int half = len >> 1, k;
+        for (k = 0; k < half; k++) {
+            float a = 6.2831853f * (float)k / (float)len, c = fm_cosf(a), s = -fm_sinf(a);
+            for (i = k; i < EAR; i += len) {
+                float xr = fr[i + half] * c - fi[i + half] * s, xi = fr[i + half] * s + fi[i + half] * c;
+                fr[i + half] = fr[i] - xr; fi[i + half] = fi[i] - xi;
+                fr[i] += xr; fi[i] += xi;
+            }
+        }
+    }
+    for (i = 1; i < EAR / 2; i++) { fr[i] = fr[i] * fr[i] + fi[i] * fi[i]; mx = fm_maxf(mx, fr[i]); }
+    lab(6, 0, "PARTIALS", C_WHITE); lab(66, 0, "AND THE NOTE'S HARMONICS", C_GRAY);
+    for (i = 1; i <= 8; i++) {
+        int32_t x = 6 + (int32_t)(((float)i - 0.3f) * (228.0f / 7.9f));
+        cv_rect(x, 18, 1, 96, C_DIM);
+        t[0] = 0; catn(t, i); lab(x - 3, 114, t, C_DIM);
+    }
+    if (mx < 1e-7f) return;
+    for (i = 0; i < 228; i++) {
+        int k = (int)((0.3f + 7.9f * (float)i / 228.0f) / bin + 0.5f);
+        int32_t h;
+        if (k < 1 || k >= EAR / 2) continue;
+        h = clamp((int32_t)((3.0103f * fm_log2f(fr[k] / mx + 1e-9f) + 45.0f) * 2.1f), 0, 95);
+        cv_rect(6 + i, 113 - h, 1, h, C_A);
+    }
+}
+static int newest(void)
+{
+    int i, n = -1;
+    for (i = 0; i < SK_V; i++) if (sk_v[i].state && (n < 0 || sk_v[i].age > sk_v[n].age)) n = i;
+    return n;
+}
+static void view(const sk_voice_t *v, int live)
+{
+    int i, j;
+    cv_begin(240, 128, C_BLACK);
+    if (ui.page == 0) {
+        cv_rect(6, 64, 228, 1, C_LINE);
+        for (i = TRAIL - 1; i >= 0; i--) curve(trail[i], dim(C_A, 6 - i * 5 / 6));
+        for (i = 0; i < SK_V; i++) if (sk_v[i].state && &sk_v[i] != v) curve(sk_v[i].y, C_DIM);
+        curve(v->y, C_WHITE);
+        cv_rect(4, 61, 5, 7, C_GRAY); cv_rect(231, 61, 5, 7, C_GRAY);
+        if (!live) lab(6, 4, "STRIKE, PRESS, PUSH DEEP", C_DIM);
+    } else if (ui.page == 1) {
+        float at = live ? v->at : 2.0f + 59.0f * (float)sk_p[P_POINT] / 99.0f;
+        int32_t x = 6 + (int32_t)(at * 227.0f / 63.0f), w = 7 + sk_p[P_WIDTH] * 29 / 99, a = clamp(x - w, 0, 239), b = clamp(x + w, 1, 240);
+        cv_rect(a, 0, b - a, 110, RGB(40, 24, 18));
+        cv_rect(6, 64, 228, 1, C_LINE);
+        curve(v->y, C_WHITE);
+        cv_rect(x - 1, 4, 3, 12 + (int32_t)(v->prs * 40.0f), C_A);
+        lab(clamp(x + 6, 6, 190), 2, "BOW", C_A);
+        lab(6, 112, "PRESS", C_GRAY); cv_rect(50, 116, 70, 6, C_LINE); cv_rect(50, 116, (int32_t)(v->prs * 70.0f), 6, C_A);
+        lab(130, 112, "DEEP", C_GRAY); cv_rect(164, 116, 70, 6, C_LINE); cv_rect(164, 116, (int32_t)(v->dp * 70.0f), 6, C_B);
+    } else if (ui.page == 2) {
+        int32_t py = 0, qy = 0;
+        float h = 1.0f + 14.0f * (float)sk_p[P_EDGE] * (float)sk_p[P_EDGE] / 9801.0f;
+        lab(6, 0, "PATH ALONG THE STRING", C_GRAY); lab(6, 60, "ONE CYCLE OF SOUND", C_GRAY);
+        for (i = 0; i <= 228; i++) {
+            float x = sk_path(sk_p[P_PATH], (float)(i % 228) / 228.0f), u = x * 63.0f, y;
+            int32_t a, b;
+            j = (int)u > 62 ? 62 : (int)u;
+            u -= (float)j;
+            u = fm_clampf((u * u * (3.0f - 2.0f * u) - 0.5f) * h + 0.5f, 0.0f, 1.0f);
+            y = v->y[j] + (v->y[j + 1] - v->y[j]) * u;
+            a = 54 - (int32_t)(x * 36.0f); b = clamp(100 - (int32_t)(y * 24.0f), 76, 126);
+            if (i) { cv_line(5 + i, py, 6 + i, a, C_B); cv_line(5 + i, qy, 6 + i, b, C_WHITE); }
+            py = a; qy = b;
+        }
+    } else if (ui.page == 3) {
+        lab(6, 2, "WHAT YOUR FINGER MOVES", C_GRAY);
+        reach(26, "PRESS", "TENSION", sk_p[P_PT], v->prs, C_A);
+        reach(50, "DEEP", "TENSION", sk_p[P_DT], v->dp * v->dp, C_B);
+        reach(74, "DEEP", "LEASH", sk_p[P_DL], v->dp, C_B);
+        reach(98, "DEEP", "POINT", sk_p[P_DP], v->dp, C_B);
+    } else {
+        spectrum(v);
+    }
+    cv_blit(0, 28);
+}
+static void draw(void)
+{
+    static const char N[12][3] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    static sk_voice_t still;             /* nothing plays: a string at rest */
+    int n = newest(), i;
+    const sk_voice_t *v = n >= 0 ? &sk_v[n] : &still;
+    char t[24];
+    if (still.semi < 1.0f) still.semi = 57.0f;
+    cv_begin(240, 26, C_BLACK);
+    if (plat_ms() < ui.msg_until) {
+        int32_t x = cv_text(6, 3, &FONT_B, ui.msg[0], C_WHITE);
+        cv_text(x + 8, 3, &FONT_B, ui.msg[1], C_A);
+    } else {
+        int32_t x = cv_text(6, 3, &FONT_B, sound(ui.snd)->name, C_WHITE);
+        if (ui.edited) cv_text(x + 3, 3, &FONT_B, "*", C_A);
+        t[0] = 0; cat(t, "LOAD "); catn(t, (int32_t)(load_pm / 10u)); cat(t, "%");
+        if (sk_max < SK_V) { cat(t, " V"); catn(t, sk_max); }
+        cv_text(196 - text_w(&FONT_XS, t), 7, &FONT_XS, t, sk_max < SK_V ? C_A : C_DIM);
+        t[0] = 0;
+        if (n >= 0) { cat(t, N[v->note % 12]); catn(t, v->note / 12 - 1); }
+        cv_text(234 - text_w(&FONT_B, t), 3, &FONT_B, t, C_A);
+    }
+    cv_blit(0, 0);
+    view(v, n >= 0);
+    cv_begin(240, 80, C_BLACK);
+    for (i = 0; i < PG; i++) {
+        lab(6 + i * 47, 0, PGN[i], i == ui.page ? C_WHITE : C_DIM);
+        if (i == ui.page) cv_rect(6 + i * 47, 16, 40, 2, C_A);
+    }
+    for (i = 0; i < 4; i++) {
+        int p = ui.page * 4 + i, x = 6 + i * 59, w = sk_p[p];
+        value(p, t);
+        lab(x, 26, PN[p], C_GRAY);
+        cv_text(x, 42, p == P_PATH ? &FONT_XS : &FONT_B, t, C_WHITE);
+        cv_rect(x, 64, 50, 4, C_LINE);
+        if (hand(p)) {
+            w = (w - 50) * 25 / 49;
+            cv_rect(w < 0 ? x + 25 + w : x + 25, 64, w < 0 ? -w : w, 4, C_A);
+            cv_rect(x + 25, 62, 1, 8, C_GRAY);
+        } else {
+            cv_rect(x, 64, p == P_PATH ? (w + 1) * 50 / 4 : w * 50 / 99, 4, C_A);
+        }
+    }
+    cv_blit(0, 160);
+    for (i = TRAIL - 1; i > 0; i--) { int j; for (j = 0; j < SK_N; j++) trail[i][j] = trail[i - 1][j]; }
+    for (i = 0; i < SK_N; i++) trail[0][i] = v->y[i];
+}
+void app_ui_init(void)
+{
+    palette_set(1);
+    touch_on(1);
+    lcd_fill(0, 0, 240, 240, C_BLACK);
+    ui.dirty = 1;
+}
+void app_frame(void)
+{
+    static uint32_t quiet;
+    uint32_t now = plat_ms();
+    input();
+    ann_tick(now);
+    if (newest() >= 0) quiet = 0;
+    if (ui.msg_until && now >= ui.msg_until) { ui.msg_until = 0; ui.dirty = 1; }
+    if ((ui.dirty || quiet < TRAIL + 2u) && now - ui.drawn >= 33u) {
+        ui.dirty = 0;
+        ui.drawn = now;
+        quiet++;                         /* (a few more once it stops: the trail settles) */
+        draw();
+    }
+}
+#ifdef PLAT_HOST
+int app_expect(const char *what, int *got)
+{
+    int i;
+    *got = 0;
+    if (!strcmp(what, "voices")) for (i = 0; i < SK_V; i++) *got += sk_v[i].state != 0;
+    else if (!strcmp(what, "held")) for (i = 0; i < SK_V; i++) *got += sk_v[i].state == 1;
+    else if (!strcmp(what, "sound")) *got = ui.snd;
+    else if (!strcmp(what, "page")) *got = ui.page;
+    else if (!strcmp(what, "leash")) *got = sk_p[P_LEASH];
+    else if (!strcmp(what, "tension")) *got = sk_p[P_TENS];
+    else if (!strcmp(what, "leashed")) *got = newest() < 0 ? -1 : (int)(sk_v[newest()].leash * 100.0f);
+    else return 0;
+    return 1;
+}
+#endif

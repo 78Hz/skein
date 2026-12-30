@@ -1,0 +1,15 @@
+# SKEIN: a raw scanned-synthesis MPE synth for the M-VAVE FM-1 (fm1-base's tools/build.py)
+name = "SKEIN"
+id_prefix = "FM-1_79"           # package identity: dev builds FM-1_7900
+usb_manufacturer = "SKEIN"
+usb_product = "SKEIN FM-1"
+o2 = ["skein.c"]
+vendored = ["fm1-base/"]
+words = "words.tsv"
+ble = false
+usb_host = true
+tagline = "a string let off the leash, played by touch"
+licence = "MPL-2.0"
+author = "78Hz"
+description = "A six-voice raw scanned-synthesis MPE synth: each note is a simulated string, plucked by the strike and bowed by pressure, whose motion is heard as partials between the harmonics, and a leash that pulls it into tune."
+tags = ["synth"]

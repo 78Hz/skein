@@ -1,0 +1,69 @@
+# SKEIN in the simulator
+wait 800
+expect voices 0
+expect sound 0
+shot start.png
+key 7 down 100
+wait 200
+expect held 1
+shot string.png
+key 7 up
+wait 200
+expect held 0
+wait 12000
+expect voices 0
+# MPE: strike, lean, push deep: WIRE CHOIR snaps onto its leash
+midi TRS D1 00 00
+midi TRS B1 4A 00
+midi TRS 91 2D 60
+wait 200
+expect leashed 0
+midi TRS D1 60 00
+wait 700
+tap SEL
+wait 100
+shot touch.png
+tap SEL
+wait 100
+shot scan.png
+tap SEL
+midi TRS B1 4A 60
+wait 200
+expect leashed 69
+shot hand.png
+tap SEL
+wait 900
+shot space_deep.png
+midi TRS B1 4A 00
+wait 900
+expect leashed 0
+shot space.png
+# stealing
+midi TRS 92 30 50
+midi TRS 93 34 50
+midi TRS 94 37 50
+midi TRS 95 3C 50
+midi TRS 96 40 50
+midi TRS 97 43 50
+midi TRS 98 48 50
+wait 60
+expect held 6
+midi TRS B0 7B 00
+wait 14000
+expect voices 0
+# edit, save, find it again
+turn ALGO 10
+expect leash 10
+tap HOME
+turn K1 5
+expect tension 27
+tap SAVE
+wait 100
+expect sound 12
+turn PRESET 1
+expect sound 0
+expect leash 0
+turn PRESET -1
+expect sound 12
+expect leash 10
+tap SAVE
